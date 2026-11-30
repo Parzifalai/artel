@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><title>Artel — Открытый стол</title>
+<!-- Стол-кольцо открыт сверху: место для друга, который присоединится со своими агентами.
+     Три агента сидят на кольце, староста в центре. -->
+<path d="M172.0 51.8 A88 88 0 1 1 84.0 51.8" fill="none" stroke="#000" stroke-width="14" stroke-linecap="round"/>
+<g fill="#000"><circle cx="128" cy="128" r="34"/><circle cx="213.0" cy="105.2" r="19"/><circle cx="128.0" cy="216.0" r="19"/><circle cx="43.0" cy="105.2" r="19"/><circle cx="128.0" cy="40.0" r="13"/></g></svg>
