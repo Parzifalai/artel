@@ -13,8 +13,23 @@ export interface Bin {
 
 const isWin = process.platform === 'win32'
 
+/** Дополнительные папки PATH на macOS (при запуске из Finder/Dock Homebrew и nvm не попадают в PATH) */
+export function extraMacPaths(): string[] {
+  if (process.platform !== 'darwin') return []
+  const home = os.homedir()
+  const dirs = ['/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin', join(home, '.local', 'bin'), join(home, '.npm-global', 'bin'), join(home, '.volta', 'bin')]
+  const nvmDir = join(home, '.nvm', 'versions', 'node')
+  if (existsSync(nvmDir)) {
+    try {
+      for (const v of readdirSync(nvmDir).sort().reverse()) dirs.push(join(nvmDir, v, 'bin'))
+    } catch {}
+  }
+  return dirs.filter((d) => existsSync(d))
+}
+
 function onPath(names: string[]): string | null {
-  for (const dir of (process.env.PATH || '').split(delimiter)) {
+  const dirs = [...(process.env.PATH || '').split(delimiter), ...extraMacPaths()]
+  for (const dir of dirs) {
     for (const n of names) {
       const p = join(dir, n)
       if (dir && existsSync(p)) return p

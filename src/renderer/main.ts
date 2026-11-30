@@ -2436,6 +2436,7 @@ document.addEventListener('input', (e) => {
 /* ======================= СТАРТ ======================= */
 async function boot() {
   env = await api.env()
+  document.body.classList.toggle('mac', env.platform === 'darwin')
   settings = await api.settings()
   rooms = await api.rooms()
   limits = await api.limits()

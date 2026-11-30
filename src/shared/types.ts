@@ -203,6 +203,7 @@ export interface Env {
   dsVersion?: string
   dsModel?: string
   nick: string
+  platform?: string
 }
 
 export interface StartOptions {

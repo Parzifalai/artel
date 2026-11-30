@@ -1263,3 +1263,9 @@ h1,h2,.sk-top h2{font-weight:450;letter-spacing:-.01em}
   #chat.tl-open>.msgs,#chat.tl-open>.chat-foot{padding-right:0}
   #chat.tl-open>.planbar{right:16px!important;width:calc(100% - 32px)!important}
 }
+
+/* macOS: системные кнопки слева (hiddenInset), справа отступ под кнопки Windows не нужен */
+body.mac .side-top{padding-top:26px}
+body.mac .chat-head{padding-right:16px!important}
+body.mac.side-off .chat-head{padding-left:82px!important}
+body.mac.side-off .home-side{left:78px}

@@ -5,12 +5,18 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import os from 'node:os'
 import path from 'node:path'
 import type { Env, Limits, Pending, Room, Skill, StartOptions } from '../shared/types'
-import { codexConfig, codexLimits, dshConfig, findAgy, findClaude, findCodex, findDeepSeek, versionAsync } from './bin'
+import { codexConfig, codexLimits, dshConfig, extraMacPaths, findAgy, findClaude, findCodex, findDeepSeek, versionAsync } from './bin'
 import { makeAgents, RoomEngine, type Ctx } from './room'
 import { browserMcpFile, initTools, onShot, serveDir, shotsDir } from './tools'
 import { seoAudit, staticSite } from './audit'
 import { restore, snapshot } from './checkpoint'
 import { CODE_RE, ensureRepo, hostChanged, isGuest, newCode, remoteRun, startGuest, startHost, stopShare, type BridgeDeps } from './bridge'
+
+// на macOS при запуске из Finder/Dock дополняем PATH путями Homebrew, nvm и ~/.local/bin
+if (process.platform === 'darwin') {
+  const add = extraMacPaths().filter((d) => !(process.env.PATH || '').split(':').includes(d))
+  if (add.length) process.env.PATH = [...add, process.env.PATH || ''].filter(Boolean).join(':')
+}
 
 const claude = findClaude()
 const codex = findCodex()
@@ -242,9 +248,9 @@ function createWindow() {
     title: 'Artel',
     icon: ico,
     autoHideMenuBar: true,
-    // без системной полоски сверху: кнопки окна прозрачно ложатся в угол поверх интерфейса, как в Antigravity
-    titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#00000000', symbolColor: '#a3a9b8', height: 44 },
+    // без системной полоски сверху: на Windows — прозрачный overlay, на macOS — родные кнопки слева
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
+    ...(process.platform === 'win32' ? { titleBarOverlay: { color: '#00000000', symbolColor: '#a3a9b8', height: 44 } } : {}),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -289,6 +295,10 @@ function openNative(room: Room, agentId: string) {
   if (!existsSync(room.cwd)) return 'Папка проекта не найдена'
   // номер сессии проверен, папка передаётся как рабочая папка процесса — в команду ничего не склеивается
   if (a.h === 'ds') {
+    if (process.platform === 'darwin' && existsSync('/Applications/DeepSeek Harness.app')) {
+      spawn('open', ['-a', 'DeepSeek Harness', room.cwd], { cwd: room.cwd, detached: true, stdio: 'ignore' }).unref()
+      return ''
+    }
     const appExe = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'DeepSeek Harness', 'DeepSeek Harness.exe')
     if (existsSync(appExe)) {
       spawn(appExe, [room.cwd], { cwd: room.cwd, detached: true, stdio: 'ignore' }).unref()
@@ -306,6 +316,9 @@ function openNative(room: Room, agentId: string) {
       const line = argv.map((x, i) => (i === 0 ? `"${x}"` : x)).join(' ')
       spawn('cmd.exe', ['/d', '/c', `start "Artel" cmd /k ${line}`], { ...opts, windowsVerbatimArguments: true, windowsHide: true }).unref()
     }
+  } else if (process.platform === 'darwin') {
+    const sh = `cd ${JSON.stringify(room.cwd)} && ${argv.map((x) => JSON.stringify(x)).join(' ')}`
+    spawn('osascript', ['-e', `tell application "Terminal" to do script ${JSON.stringify(sh)}`, '-e', 'tell application "Terminal" to activate'], opts).unref()
   } else spawn('x-terminal-emulator', ['-e', ...argv], opts).unref()
   return ''
 }
@@ -327,7 +340,8 @@ function wire() {
       ds: ds?.cmd || null,
       dsVersion: dv ? `dsh ${dv.replace(/^dsh\s+/i, '')}` : ds ? 'dsh' : '',
       dsModel: dc.model,
-      nick: settings.nick
+      nick: settings.nick,
+      platform: process.platform
     }
   })
   ipcMain.handle('limits', () => limits)
