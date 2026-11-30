@@ -55,6 +55,8 @@ export interface Task {
   block?: 'perm' | 'error' | 'ask' // почему задача ждёт
   retries?: number
   skills?: string[] // скиллы владельца, которые староста назначил задаче
+  wtDir?: string // изолированная папка git worktree для этой задачи
+  wtBranch?: string // ветка git worktree
 }
 
 export interface Diff {
@@ -93,6 +95,8 @@ export interface Msg {
   by?: string // сообщение владельца: ник того, кто написал (в общем чате с другом)
   images?: string[] // приложенные изображения (data:image/...)
   reply?: { id: string; who: string; text: string } // цитата сообщения, на которое отвечают
+  durMs?: number // сколько времени агент выполнял этот шаг (мс)
+  stepLog?: { k: string; text: string }[] // компактная сводка шагов этого ответа (для спойлера в чате)
   steps?: { agent: string; text: string; role?: string; state: 'wait' | 'work' | 'done' | 'fail'; result?: string }[] // цепочка «потом»
 }
 
@@ -149,6 +153,8 @@ export interface Room {
   dm?: string // id агента, если это личный чат
   shared?: Shared // общий чат с другом через мост
   quiet?: boolean // переписка без агентов: агенты молчат, пока не позовёшь через @
+  worktrees?: boolean // изоляция исполнителей через git worktree
+  graphStatus?: 'idle' | 'building' | 'ready' | 'error' // статус автосборки Graphify
   group?: string // папка в боковом меню
   archived?: boolean // убран в архив
   renamed?: boolean // название задал владелец (у гостя хозяин его не перезапишет)
@@ -218,4 +224,37 @@ export interface StartOptions {
   models?: Record<string, { model?: string; effort?: string }> // выбор на стартовом экране: lead, claude, codex, ag, ds
   talk?: Talk
   images?: string[]
+}
+
+export interface GraphNode {
+  id: string
+  label: string
+  kind: string
+  file?: string
+  community: number
+  degree: number
+}
+
+export interface GraphLink {
+  source: string
+  target: string
+  rel?: string
+}
+
+export interface GraphData {
+  ok: boolean
+  source: 'graphify' | 'builtin'
+  nodes: GraphNode[]
+  links: GraphLink[]
+  stats: { nodes: number; links: number; files: number; communities: number }
+  generatedAt: number
+  error?: string
+}
+
+export interface MobileStatus {
+  on: boolean
+  url: string
+  qrSvg: string
+  clients: number
+  port: number
 }

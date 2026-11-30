@@ -11,6 +11,8 @@ import { browserMcpFile, initTools, onShot, serveDir, shotsDir } from './tools'
 import { seoAudit, staticSite } from './audit'
 import { restore, snapshot } from './checkpoint'
 import { CODE_RE, ensureRepo, hostChanged, isGuest, newCode, remoteRun, startGuest, startHost, stopShare, type BridgeDeps } from './bridge'
+import { ensureGraph } from './graphify'
+import { MobileServer } from './mobile'
 
 // на macOS при запуске из Finder/Dock дополняем PATH путями Homebrew, nvm и ~/.local/bin
 if (process.platform === 'darwin') {
@@ -46,6 +48,19 @@ function saveSettings() {
 }
 
 const engines = new Map<string, RoomEngine>()
+const mobile = new MobileServer(
+  {
+    getRooms: () => [...engines.values()].map((e) => e.room),
+    getPending: () => pending(),
+    send: (roomId, text, interrupt) => engines.get(roomId)?.userMessage(text, interrupt),
+    perm: (roomId, msgId, yes) => engines.get(roomId)?.permission(msgId, yes),
+    answer: (roomId, msgId, text) => engines.get(roomId)?.answer(msgId, text),
+    pause: (roomId) => engines.get(roomId)?.pause(),
+    resume: (roomId) => engines.get(roomId)?.resume(),
+    stopAgent: (roomId, agentId) => engines.get(roomId)?.stopAgent(agentId)
+  },
+  () => win?.webContents.send('mobile', mobile.status())
+)
 const skillCache: { list: Skill[]; at: number } = { list: [], at: 0 }
 const saveTimers = new Map<string, NodeJS.Timeout>()
 const sendTimers = new Map<string, NodeJS.Timeout>()
@@ -81,6 +96,7 @@ function pushRoom(room: Room) {
       win?.webContents.send('room', { ...room, raw: {} })
       win?.webContents.send('rooms', summaries())
       win?.webContents.send('pending', pending())
+      mobile.broadcast()
     }, 120)
   )
 }
@@ -617,6 +633,22 @@ function bridgetest() {
   ipcMain.handle('pause', (_e, id: string) => engines.get(id)?.pause())
   ipcMain.handle('resume', (_e, id: string) => engines.get(id)?.resume())
   ipcMain.handle('stopAgent', (_e, id: string, a: string) => engines.get(id)?.stopAgent(a))
+  ipcMain.handle('setWorktrees', (_e, id: string, on: boolean) => engines.get(id)?.setWorktrees(!!on))
+  ipcMain.handle('graph', async (_e, id: string, rebuild?: boolean) => {
+    const r = engines.get(id)?.room
+    if (!r) return { ok: false, source: 'builtin', nodes: [], links: [], stats: { nodes: 0, links: 0, files: 0, communities: 0 }, generatedAt: Date.now(), error: 'Чат не найден' }
+    r.graphStatus = 'building'
+    pushRoom(r)
+    const g = await ensureGraph(r.cwd, !!rebuild)
+    r.graphStatus = g.ok ? 'ready' : 'error'
+    pushRoom(r)
+    return g
+  })
+  ipcMain.handle('mobile', (_e, cmd: 'status' | 'start' | 'stop') => {
+    if (cmd === 'start') return mobile.start()
+    if (cmd === 'stop') return mobile.stop()
+    return mobile.status()
+  })
   ipcMain.handle('setAgent', (_e, id: string, a: string, patch: { model?: string; effort?: string }) => {
     const eng = engines.get(id)
     const ag = eng?.room.agents[a]
@@ -1239,6 +1271,7 @@ app.whenReady().then(() => {
 })
 app.on('window-all-closed', () => {
   flushSaves()
+  mobile.stop()
   for (const e of engines.values()) e.dispose()
   app.quit()
 })

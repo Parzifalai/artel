@@ -7,7 +7,9 @@ import os from 'node:os'
 import type { Agent, Diff, Limits, Msg, Room, Skill, StartOptions, Task, TLEvent } from '../shared/types'
 import { auditBrief, catName, type AuditResult } from './audit'
 import { codexContext, type Bin } from './bin'
+import { ensureGraph } from './graphify'
 import { runAgy, runClaude, runCodex, runDeepSeek, type AgentEvent, type Run, type RunOpts, type RunResult } from './runners'
+import { cleanupWorktree, createWorktree, mergeWorktree } from './worktree'
 
 export interface Ctx {
   claude: Bin | null
@@ -237,6 +239,9 @@ export class RoomEngine {
   private webCache: { val: boolean; at: number } | null = null
   private mapCache: { text: string; at: number } | null = null
   private snapJob: Promise<void> | null = null
+  private stepStart = new Map<string, number>()
+  private stepBuf = new Map<string, { k: string; text: string }[]>()
+  private lastStep = new Map<string, { durMs: number; stepLog: { k: string; text: string }[] }>()
 
   constructor(public room: Room, private ctx: Ctx) {}
 
@@ -247,7 +252,14 @@ export class RoomEngine {
     this.ctx.changed(this.room)
   }
   private msg(m: Omit<Msg, 'id' | 'time'> & { time?: string }): Msg {
-    const full: Msg = { id: uid(), time: now(), ...m }
+    const meta = m.a && (m.t === 'm' || m.t === 'plan' || m.t === 'review' || m.t === 'final') ? this.lastStep.get(m.a) : undefined
+    if (meta && m.a) this.lastStep.delete(m.a)
+    const full: Msg = {
+      id: uid(),
+      time: now(),
+      ...(meta ? { durMs: meta.durMs, stepLog: meta.stepLog.length ? meta.stepLog : undefined } : {}),
+      ...m
+    }
     this.room.msgs.push(full)
     this.changed()
     if ((full.t === 'ask' || full.t === 'perm') && !this.disposed) this.ctx.attention(this.room, full)
@@ -329,7 +341,11 @@ export class RoomEngine {
     else if (e.k === 'tool') {
       const t = this.describeTool(e.name, e.input)
       this.raw(a.id, 'tool', t.line)
-      if (t.tl) this.tl({ a: a.id, ...t.tl })
+      if (t.tl) {
+        this.tl({ a: a.id, ...t.tl })
+        const buf = this.stepBuf.get(a.id)
+        if (buf && buf.length < 40) buf.push({ k: t.tl.k, text: t.tl.f })
+      }
       if (t.doing) a.doing = t.doing
       if (t.edited) this.checkOwnership(a, t.edited)
     }
@@ -552,6 +568,8 @@ export class RoomEngine {
       return Promise.resolve({ ok: false, text: '', tokens: 0, denials: [], killed: true, error: 'предохранитель' })
     }
     this.clearLive(a)
+    this.stepStart.set(a.id, Date.now())
+    this.stepBuf.set(a.id, [])
     a.status = 'work'
     this.room.turn++
     this.raw(a.id, 'me', short(prompt, 1500))
@@ -562,6 +580,10 @@ export class RoomEngine {
     return run.done.then((r) => {
       this.runs.delete(a.id)
       this.clearLive(a)
+      const durMs = Math.max(0, Date.now() - (this.stepStart.get(a.id) || Date.now()))
+      const stepLog = (this.stepBuf.get(a.id) || []).slice(0, 40)
+      this.stepBuf.delete(a.id)
+      if (r.ok && !runOpts.lean) this.lastStep.set(a.id, { durMs, stepLog })
       a.tok = Math.round((a.tok + r.tokens / 1000) * 10) / 10
       if (r.sessionId && !runOpts.fork && !runOpts.lean) a.sessionId = r.sessionId
       if (a.h === 'codex') {
@@ -692,6 +714,41 @@ export class RoomEngine {
     const actor = by && by !== this.ctx.nick() ? `${by}: ` : ''
     this.ev(on ? `${actor}Режим «Только чат»: можно спокойно переписываться, агенты ответят только по @имени` : `${actor}Обычный режим чата: сообщения снова получает команда`, 'chat')
     this.changed()
+  }
+
+  /** Изоляция исполнителей в отдельных git worktree */
+  setWorktrees(on: boolean) {
+    if (this.room.dm) return
+    this.room.worktrees = on
+    this.ev(on ? 'Изоляция git worktree включена: каждый исполнитель работает в своей ветке, правки вливаются после приёмки' : 'Изоляция git worktree выключена: агенты работают в общей папке проекта', 'git')
+    this.changed()
+  }
+
+  /** Влить изменения из git worktree обратно в проект после приёмки задачи */
+  private async landWorktree(t: Task) {
+    if (!t.wtDir || !t.wtBranch) return
+    const { wtDir, wtBranch } = t
+    t.wtDir = undefined
+    t.wtBranch = undefined
+    const r = await mergeWorktree(this.room.cwd, wtDir, wtBranch, t.title)
+    if (!r.ok && r.error) {
+      this.ev(`Ветка ${wtBranch} не влилась автоматически: ${r.error}`, 'git')
+    } else if (r.merged) {
+      this.tl({ a: t.agent, k: 'check', f: `слияние ${wtBranch}`, d: 'git worktree', det: `Изменения задачи «${t.title}» влиты в основную ветку` })
+    }
+    this.changed()
+  }
+
+  /** Фоновое построение графа знаний Graphify для проекта (0 токенов ИИ) */
+  private refreshGraph(force = false) {
+    if (!this.room.cwd || this.disposed) return
+    this.room.graphStatus = 'building'
+    this.changed()
+    void ensureGraph(this.room.cwd, force).then((g) => {
+      if (this.disposed) return
+      this.room.graphStatus = g.ok ? 'ready' : 'error'
+      this.changed()
+    })
   }
 
   /* ---------- сообщения агентам, не прерывая их работу ---------- */
@@ -1040,6 +1097,7 @@ ${roster}${planHint ? `\n${planHint}` : ''}
           task.status = 'done'
           const wa = this.agent(task.agent)
           if (wa) wa.lastTaskId = task.id
+          void this.landWorktree(task)
         } else {
           task.fixes++
           task.status = 'work'
@@ -1064,6 +1122,7 @@ ${roster}${planHint ? `\n${planHint}` : ''}
       this.msg({ t: 'final', a: 'lead', h: String(j.say || 'Работа принята.'), stats: [[`${done}/${this.room.plan.length}`, 'задач принято'], [String(this.room.turn), 'ходов'], [`${Math.round(tok)} тыс.`, 'токенов за чат']] })
       this.room.phase = 'done'
       this.stopWatch()
+      this.refreshGraph(true)
       for (const a of Object.values(this.room.agents)) if (a.status !== 'error') (a.status = 'idle'), (a.doing = 'свободен')
       return this.changed()
     }
@@ -1279,6 +1338,7 @@ ${roster}${planHint ? `\n${planHint}` : ''}
       this.msg({ t: 'final', a: 'lead', h: say, stats: [[`${done}/${plan.length}`, 'задач принято'], [String(this.room.turn), plural(this.room.turn, 'ход', 'хода', 'ходов')], [`${Math.round(tok)} тыс.`, 'токенов за чат']] })
       this.room.phase = 'done'
       this.stopWatch()
+      this.refreshGraph(true)
       for (const a of Object.values(this.room.agents)) if (a.status !== 'error') (a.status = 'idle'), (a.doing = 'свободен'), this.clearLive(a)
       return this.changed()
     }
@@ -1390,7 +1450,7 @@ ${a.h === 'claude' ? SCOUT_RULE + '\n' : ''}${PERSONA}${a.memo ? `\n\nТвоя �
     const snapGuard: Run = { done: Promise.resolve({ ok: false, text: '', tokens: 0, denials: [], killed: true }), kill: () => { snapKilled = true } }
     this.runs.set(a.id, snapGuard)
     this.changed()
-    void snap.then(() => {
+    void snap.then(async () => {
       if (this.runs.get(a.id) === snapGuard) this.runs.delete(a.id)
       if (snapKilled || this.room.paused || this.disposed || t.status !== 'work') {
         if (t.status === 'work') t.status = 'todo'
@@ -1398,7 +1458,18 @@ ${a.h === 'claude' ? SCOUT_RULE + '\n' : ''}${PERSONA}${a.memo ? `\n\nТвоя �
         this.changed()
         return
       }
-      this.launch(a, prompt, { system: a.sessionId ? undefined : this.workerSystem(a), mcp, midTask: !!extraPrompt }).then((r) => {
+      // изоляция через git worktree: при параллельной работе >=2 исполнителей каждый получает свою ветку и папку
+      if (!t.wtDir && this.room.worktrees !== false && !this.room.quick && this.workers().length >= 2 && a.owner === this.ctx.nick()) {
+        const wt = await createWorktree(this.room.cwd, this.room.id, a.id, t.id)
+        if (wt) {
+          t.wtDir = wt.dir
+          t.wtBranch = wt.branch
+          this.tl({ a: a.id, k: 'plan', f: `worktree ${wt.branch}`, d: 'изоляция git', det: `Папка: ${wt.dir}` })
+          this.changed()
+        }
+      }
+      const taskCwd = t.wtDir && existsSync(t.wtDir) ? t.wtDir : this.room.cwd
+      this.launch(a, prompt, { cwd: taskCwd, system: a.sessionId ? undefined : this.workerSystem(a), mcp, midTask: !!extraPrompt }).then((r) => {
         if (r.killed) return void ((t.status = 'todo'), this.changed())
         if (!r.ok) {
           t.status = 'blocked'
@@ -1435,7 +1506,7 @@ ${a.h === 'claude' ? SCOUT_RULE + '\n' : ''}${PERSONA}${a.memo ? `\n\nТвоя �
 
   /** Собрать git diff, список затронутых файлов и число изменённых строк прямо в Node */
   private async collectTaskDiff(t: Task): Promise<{ text: string; complete: boolean; files: string[]; lines: number }> {
-    const cwd = this.room.cwd
+    const cwd = t.wtDir && existsSync(t.wtDir) ? t.wtDir : this.room.cwd
     const cleanRel = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/?\*\*?.*$/, '').trim()
     let rels = [...new Set(t.files.map(cleanRel).filter((p) => p && insideRoot(cwd, path.resolve(cwd, p))))]
     if (!rels.length) {
@@ -1607,6 +1678,7 @@ ${a.h === 'claude' ? SCOUT_RULE + '\n' : ''}${PERSONA}${a.memo ? `\n\nТвоя �
         t.status = 'done'
         const wa = this.agent(t.agent)
         if (wa) wa.lastTaskId = t.id
+        await this.landWorktree(t)
         const summary = `${d.files.join(', ')} (${d.lines} ${plural(d.lines, 'строка', 'строки', 'строк')}${tsc?.ok ? ', типы проверены' : ''})`
         this.msg({ t: 'review', a: 'lead', h: `Принято автоматически: ${summary}.`, verdict: 'ok', fixes: [], task: t.id })
         this.tl({ a: 'lead', k: 'check', f: `автоприёмка «${short(t.title, 40)}»`, d: 'план старосты', det: `Принято автоматически: ${summary}` })
@@ -1921,6 +1993,7 @@ ${a.h === 'claude' ? SCOUT_RULE + '\n' : ''}${PERSONA}${a.memo ? `\n\nТвоя �
   }
 
   async start(text: string, images?: string[]) {
+    this.refreshGraph(false)
     const imgs = this.sanitizeImages(images)
     const cleanText = String(text || '').trim()
     const promptText = this.formatExtras(cleanText, imgs)
@@ -2285,6 +2358,7 @@ ${size === 'medium' ? 'Задача средняя: 1–3 задачи, без �
     for (const a of Object.values(this.room.agents)) this.clearLive(a)
     this.stopWatch()
     for (const r of this.runs.values()) r.kill()
+    for (const t of this.room.plan) if (t.wtDir || t.wtBranch) void cleanupWorktree(this.room.cwd, t.wtDir, t.wtBranch)
   }
 }
 

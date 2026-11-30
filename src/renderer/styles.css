@@ -1269,3 +1269,59 @@ body.mac .side-top{padding-top:26px}
 body.mac .chat-head{padding-right:16px!important}
 body.mac.side-off .chat-head{padding-left:82px!important}
 body.mac.side-off .home-side{left:78px}
+
+/* ================= всегда видимая полоска лимитов и таймеров сброса ================= */
+.lim-strip{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:4px 4px 6px}
+.lim-chip{display:flex;align-items:center;gap:6px;height:26px;padding:0 7px;border-radius:8px;background:rgba(238,240,245,.035);border:1px solid var(--hair);font:11.5px var(--mono);color:var(--t2);cursor:help;min-width:0;transition:background-color .14s var(--ease),border-color .14s var(--ease)}
+.lim-chip:hover{background:rgba(238,240,245,.075);border-color:var(--hair2);color:var(--t1)}
+.lim-chip b{font-weight:500;color:var(--t1)}
+.lim-chip.pos b{color:var(--pos)}.lim-chip.wait b{color:var(--wait)}.lim-chip.neg b{color:var(--neg)}
+.lim-chip small{margin-left:auto;color:var(--t3);font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* ================= таймер шага и сворачиваемые шаги прямо в чате ================= */
+.inline-steps{margin-top:8px}
+.inline-steps>summary{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border-radius:8px;font-size:12px;color:var(--t3);border:1px solid transparent;cursor:pointer;list-style:none;user-select:none;transition:color .14s var(--ease),background-color .14s var(--ease),border-color .14s var(--ease)}
+.inline-steps>summary::-webkit-details-marker{display:none}
+.inline-steps>summary:hover,.inline-steps[open]>summary{color:var(--t1);background:rgba(238,240,245,.045);border-color:var(--hair)}
+.inline-steps>summary .ico{width:13px;height:13px}
+.inline-steps>summary .ico:last-child{width:11px;height:11px;opacity:.65;transition:transform .16s var(--ease)}
+.inline-steps[open]>summary .ico:last-child{transform:rotate(180deg)}
+.ist-list{list-style:none;margin:6px 0 4px;padding:6px 10px;border-radius:10px;background:rgba(11,13,20,.55);border:1px solid var(--hair);display:flex;flex-direction:column;gap:4px;max-height:200px;overflow:auto}
+.ist-list li{display:flex;align-items:baseline;gap:8px;font-size:12px;color:var(--t2);min-width:0}
+.ist-k{color:var(--t3);flex:none}
+.ist-list code{font:11.5px var(--mono);color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+
+/* ================= полноэкранный граф кода Graphify ================= */
+.graph-ov{position:fixed;inset:0;z-index:42;display:none;flex-direction:column;background:rgba(7,9,15,.94);backdrop-filter:blur(26px) saturate(1.2)}
+.graph-ov.on{display:flex;animation:pop .18s var(--ease)}
+.gr-head{display:flex;align-items:center;gap:12px;height:52px;padding:0 156px 0 18px;border-bottom:1px solid var(--hair);flex:none}
+body.mac .gr-head{padding:0 18px 0 82px}
+.gr-t{display:flex;align-items:center;gap:10px;min-width:0}
+.gr-t b{font-weight:500;font-size:14.5px;white-space:nowrap}
+.gr-st{font:12px var(--mono);color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gr-tools{margin-left:auto;display:flex;align-items:center;gap:6px}
+.gr-search{display:flex;align-items:center;gap:6px;height:30px;padding:0 10px;border-radius:9px;border:1px solid var(--hair2);background:rgba(15,18,28,.7);color:var(--t3);width:220px}
+.gr-search input{flex:1;min-width:0;background:none;border:0;outline:0;font-size:12.5px;color:var(--t1)}
+.gr-body{position:relative;flex:1;min-height:0;overflow:hidden}
+#grCanvas{display:block;width:100%;height:100%;cursor:grab}
+.gr-load{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:12px;color:var(--t2);font-size:14px}
+.gr-info{position:absolute;top:14px;right:14px;width:280px;max-height:calc(100% - 28px);overflow:auto;padding:14px;border-radius:14px;background:rgba(11,13,20,.9);border:1px solid var(--hair2);backdrop-filter:blur(20px);box-shadow:0 20px 50px rgba(2,3,8,.6)}
+.gr-in-h{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+.gr-in-h b{font-size:14px;font-weight:500;word-break:break-word}
+.gr-in-f{font-size:11.5px;color:var(--t3);word-break:break-all;margin-bottom:6px}
+.gr-in-m{font-size:12px;color:var(--t2);margin-bottom:6px}
+.gr-in-lbl{font-size:11.5px;color:var(--t3);margin:8px 0 4px}
+.gr-in-list{display:flex;flex-direction:column;gap:2px}
+.gr-in-list button{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:7px;font-size:12.5px;color:var(--t2);text-align:left;transition:background-color .14s var(--ease),color .14s var(--ease)}
+.gr-in-list button:hover{background:rgba(238,240,245,.07);color:var(--t1)}
+.gr-in-list button small{font:11px var(--mono);color:var(--t3)}
+
+/* ================= окно мобильного пульта (QR-код) ================= */
+.mob-box{display:flex;gap:18px;align-items:center;padding:14px;border-radius:14px;background:var(--n2);border:1px solid var(--line)}
+.mob-qr{flex:none;padding:8px;border-radius:12px;background:#fff;line-height:0}
+.mob-qr svg{display:block;width:168px;height:168px}
+.mob-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px}
+.mob-st{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--t1)}
+.mob-url{font-size:12px;color:var(--t2);background:var(--n0);border:1px solid var(--line);border-radius:8px;padding:7px 10px;word-break:break-all}
+.mob-acts{display:flex;gap:8px;flex-wrap:wrap}
+@media (max-width:600px){.mob-box{flex-direction:column;align-items:stretch}.mob-qr{align-self:center}}

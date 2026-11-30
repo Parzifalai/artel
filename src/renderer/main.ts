@@ -1,7 +1,8 @@
 // Интерфейс Artel: стартовый экран, общий чат, план старосты, ход работы, окна агентов, темы
 import './styles.css'
-import type { Agent, Env, Limits, Msg, Pending, RawLine, Room, Skill } from '../shared/types'
+import type { Agent, Env, GraphData, GraphNode, Limits, MobileStatus, Msg, Pending, RawLine, Room, Skill } from '../shared/types'
 import { Backdrop, drawThumb, migrateTheme, THEMES } from './bg'
+import { GraphViewer } from './graph'
 import { OceanEngine } from './ocean/engine'
 
 declare global {
@@ -62,8 +63,11 @@ const S = {
   models: JSON.parse(localStorage.getItem('artel.models') || '{}') as Record<string, { model?: string; effort?: string }>,
   imgs: [] as string[], // прикреплённые фото в чате (data:image/...)
   homeImgs: [] as string[], // прикреплённые фото на главном экране
-  reply: null as null | { id: string; who: string; text: string } // цитируемое сообщение для ответа
+  reply: null as null | { id: string; who: string; text: string }, // цитируемое сообщение для ответа
+  mobile: null as MobileStatus | null, // статус мобильного веб-пульта
+  graphOpen: false
 }
+let graphViewer: GraphViewer | null = null
 /** Какие модели можно выбрать у каждого агента */
 const GEM_MODELS = ['gemini-4-carbon-high', 'gemini-4-carbon-medium', 'gemini-4-neon-high', 'gemini-3.8-flash-high']
 const DS_MODELS = ['deepseek-v4-pro', 'deepseek-flash']
@@ -288,8 +292,25 @@ function renderSide() {
     ['ag', !!env.agy, env.agyVersion],
     ['ds', !!env.ds, env.dsVersion || '']
   ]
-  // лимиты подписок: наведи на значок — покажет, сколько осталось
-  patch($('pcs'), `<div class="pc-row"><span class="sig">Лимиты</span><span class="stars">${harnesses.filter((h) => h[1]).map(([h, , v]) => `<span class="mark ${h} sm" data-lim="${h}" title="${esc(v)}">${GL[h]}</span>`).join('')}</span></div>`)
+  const shortUntil = (ts: number) => {
+    if (!ts) return ''
+    const m = Math.max(0, Math.round((ts * 1000 - Date.now()) / 60000))
+    if (m < 60) return `${m}м`
+    if (m < 2880) return `${Math.floor(m / 60)}ч${m % 60 ? ` ${m % 60}м` : ''}`
+    return `${Math.round(m / 1440)}д`
+  }
+  // всегда видимая компактная полоска лимитов и таймеров сброса (как в Orca)
+  const limItems = harnesses
+    .filter((h) => h[1])
+    .map(([h, , v]) => {
+      const w = limits[h]?.windows?.[0]
+      const pct = w ? Math.round(w.used) : null
+      const cls = pct !== null ? (pct >= 85 ? 'neg' : pct >= 60 ? 'wait' : 'pos') : ''
+      const rst = w?.resetsAt ? shortUntil(w.resetsAt) : ''
+      return `<div class="lim-chip ${cls}" data-lim="${h}" title="${esc(HN[h])}${v ? ` · ${esc(v)}` : ''}"><span class="mark ${h} xs">${GL[h]}</span><b>${pct !== null ? `${pct}%` : '—'}</b>${rst ? `<small>${rst}</small>` : ''}</div>`
+    })
+    .join('')
+  patch($('pcs'), `<div class="lim-strip">${limItems}</div>`)
 }
 
 /* ======================= СТАРТОВЫЙ ЭКРАН ======================= */
@@ -491,9 +512,20 @@ function renderMsg(r: Room, m: Msg) {
   if (m.t === 'error') return `<div class="event" style="color:var(--neg)">${ico('x')}<span>${esc(m.h)}</span></div>`
   if (m.t === 'watch') return `<div class="watch-row">${mark(a, 'sm', false)}<div><b>Дозорный</b> <span class="sig">${esc(sig(a))}</span>: ${rich(m.h)}</div>${m.tag ? `<span class="tag ${m.tag[0]}">${esc(m.tag[1])}</span>` : ''}</div>`
   const head = `<span class="markwrap">${mark(a)}</span><div class="msg-b"><div class="msg-h"><span class="who" style="color:var(--${a.h})" data-ag="${a.id}">${a.lead ? HN[a.h] : esc(agentName(a))} <span class="sig">${esc(sig(a))}</span></span>${a.lead ? '<span class="lead-tag">староста</span>' : `<span class="meta">${esc(a.role)}</span>`}${m.tag ? `<span class="tag ${m.tag[0]}">${esc(m.tag[1])}</span>` : ''}${replyBtnHtml(m)}<time>${m.time}</time></div>`
-  // у сообщения агента — его цвет: имя, значок и полоска слева
-  const steps = a.watch ? '' : `<button class="st-open" data-click="ui.steps('${a.id}')" title="Что агент делал: шаги, команды, снимки">${ico('activity')}Шаги</button>`
-  const wrap = (x: string) => `<div class="msg ag-msg ${a.lead ? 'lead-msg' : ''}" style="--c:${agentColor(a)}">${head}${msgReplyHtml(m)}${msgImgsHtml(m)}${x}${m.t === 'm' ? steps : ''}</div></div>`
+  // у сообщения агента — его цвет, таймер шага («Работал 1м 12с») и сворачиваемый список шагов прямо в чате
+  const fmtDur = (ms?: number) => {
+    if (!ms || ms < 1000) return ''
+    const s = Math.round(ms / 1000)
+    return s < 60 ? `${s}с` : `${Math.floor(s / 60)}м ${s % 60}с`
+  }
+  const dur = fmtDur(m.durMs)
+  const log = m.stepLog || []
+  const steps = a.watch
+    ? ''
+    : dur || log.length
+      ? `<details class="inline-steps"><summary>${ico('activity')}<span>${dur ? `Работал ${dur}` : 'Выполнено'}${log.length ? ` · ${log.length} ${plural(log.length, 'шаг', 'шага', 'шагов')}` : ''}</span>${ico('down')}</summary>${log.length ? `<ul class="ist-list">${log.slice(0, 20).map((s) => `<li><span class="ist-k">${esc(TLV[s.k] || s.k)}</span><code>${esc(s.text)}</code></li>`).join('')}</ul>` : ''}<button class="st-open" data-click="ui.steps('${a.id}')">${ico('ext')}Открыть все шаги</button></details>`
+      : `<button class="st-open" data-click="ui.steps('${a.id}')" title="Что агент делал: шаги, команды, снимки">${ico('activity')}Шаги</button>`
+  const wrap = (x: string) => `<div class="msg ag-msg ${a.lead ? 'lead-msg' : ''}" style="--c:${agentColor(a)}">${head}${msgReplyHtml(m)}${msgImgsHtml(m)}${x}${m.t === 'm' || m.t === 'plan' || m.t === 'review' || m.t === 'final' ? steps : ''}</div></div>`
   if (m.t === 'plan') return wrap(`<div class="txt">${rich(m.h)}</div><div class="card"><div class="card-h">${ico('flow')}План<span class="r">${r.plan.filter((p) => p.status === 'done').length} из ${r.plan.length} готово</span></div>${taskList(r)}<div class="card-f">${ico('bulb')}Каждый исполнитель меняет только свои файлы, поэтому все работают параллельно</div></div>`)
   if (m.t === 'review') {
     const t = r.plan.find((p) => p.id === m.task)
@@ -778,6 +810,7 @@ function renderOverview(r: Room) {
     <div class="hub-nav" id="wsBtns" role="navigation" aria-label="Разделы чата">
       <button class="hub-item" data-ws="changes" data-click="ui.ws('changes')">${ico('git')}<span>Изменения</span>${cpN ? `<span class="hub-meta">${cpN} ${plural(cpN, 'точка', 'точки', 'точек')}</span>` : ''}${ico('right')}</button>
       <button class="hub-item" data-ws="files" data-click="ui.ws('files')">${ico('file')}<span>Файлы</span><span class="hub-meta">${esc(base(r.cwd))}</span>${ico('right')}</button>
+      <button class="hub-item" data-click="ui.openGraph()">${ico('map')}<span>Граф кода (Graphify)</span>${r.graphStatus === 'building' ? '<span class="hub-meta">строится…</span>' : r.graphStatus === 'ready' ? '<span class="hub-pill pos">готов</span>' : ''}${ico('right')}</button>
       <button class="hub-item" data-ws="term" data-click="ui.ws('term')">${ico('term')}<span>Терминал</span>${termRunning ? '<span class="hub-pill pos">работает</span>' : ''}${ico('right')}</button>
       <button class="hub-item ${S.brPing ? 'ping' : ''}" data-ws="browser" data-click="ui.ws('browser')">${ico('globe')}<span>Браузер</span>${S.brPing ? '<span class="hub-pill pos">активен</span>' : BR.url ? '<span class="hub-meta">открыт</span>' : ''}${ico('right')}</button>
       <button class="hub-item hub-tasks" data-ws="tl" data-click="ui.ws('tl')">${ico('activity')}<span>Ход работы</span><span class="hub-cnt ${workingN ? 'live' : ''}">${workingN ? `${workingN} в работе` : r.tl.length}</span>${ico('right')}</button>
@@ -806,6 +839,8 @@ function renderOverview(r: Room) {
       <div class="hub-ctl">
         <button class="hub-row ${r.paused ? 'warn' : ''}" id="pauseBtn" data-click="ui.pause()">${ico(r.paused ? 'play' : 'pause')}<span>${r.paused ? 'Продолжить работу' : 'Поставить на паузу'}</span></button>
         <button class="hub-row" data-click="ui.toggleQuiet()" aria-pressed="${!!r.quiet}">${ico('chat')}<span>Только с другом (агенты по @)</span><span class="sw ${r.quiet ? 'on' : ''}"></span></button>
+        <button class="hub-row" data-click="ui.toggleWorktrees()" aria-pressed="${r.worktrees !== false}">${ico('git')}<span>Изоляция git worktree</span><span class="sw ${r.worktrees !== false ? 'on' : ''}"></span></button>
+        <button class="hub-row ${S.mobile?.on ? 'on' : ''}" data-click="ui.mobileModal()">${ico('phone')}<span>Управление с телефона</span><span class="hub-meta">${S.mobile?.on ? (S.mobile.clients ? `${S.mobile.clients} в сети` : 'вкл') : 'QR'}</span></button>
         ${r.shared?.role === 'guest' ? '' : `<button class="hub-row" data-pop data-click="ui.popAccess(this)">${ico('shield')}<span>Доступ</span><span class="hub-meta">${esc(accessName(r.access || 'edits'))}</span></button>`}
         <button class="hub-row ${sh?.online ? 'on' : ''}" id="shareBtn" data-click="ui.invite()">${ico('users')}<span>${sh ? `Общий чат · ${esc(sh.code)}` : 'Пригласить друга'}</span><span class="hub-meta">${sh ? (sh.online ? 'на связи' : 'нет связи') : ''}</span></button>
         <button class="hub-row" data-click="ui.rules()">${ico('rules')}<span>Правила, MCP и лимит ходов</span></button>
@@ -2345,7 +2380,85 @@ const ui: Record<string, any> = {
     S.skills = await api.setSkill(name, { agents: next })
     renderSkills()
   },
-  toggleSide: () => $('side').classList.toggle('on')
+  toggleSide: () => $('side').classList.toggle('on'),
+  toggleWorktrees() {
+    if (!cur || cur.dm) return
+    api.setWorktrees(cur.id, cur.worktrees === false)
+  },
+  async openGraph(rebuild = false) {
+    if (!cur) return
+    S.graphOpen = true
+    const ov = $('graphOv')
+    ov.classList.add('on')
+    syncBrowser()
+    if (graphViewer) (graphViewer.destroy(), (graphViewer = null))
+    ov.innerHTML = `<header class="gr-head"><div class="gr-t">${ico('map')}<b>Граф кода · ${esc(base(cur.cwd))}</b><span class="gr-st" id="grStats">${rebuild ? 'Обновляю граф…' : 'Загружаю граф…'}</span></div><div class="gr-tools"><label class="gr-search">${ico('search')}<input id="grQ" placeholder="Найти файл или символ…"></label><button class="icbtn" title="Уменьшить" data-click="ui.graphZoom(0.8)">${ico('min')}</button><button class="icbtn" title="Увеличить" data-click="ui.graphZoom(1.25)">${ico('plus')}</button><button class="btn sec sm" data-click="ui.graphFit()">По размеру</button><button class="btn sec sm" data-click="ui.openGraph(true)">${ico('refresh')}Обновить</button><button class="icbtn" aria-label="Закрыть граф" data-click="ui.closeGraph()">${ico('x')}</button></div></header><div class="gr-body"><canvas id="grCanvas"></canvas><aside class="gr-info hidden" id="grInfo"></aside><div class="gr-load" id="grLoad"><span class="dots"><i></i><i></i><i></i></span><span>Строю дерево Graphify (локальный AST, 0 токенов)…</span></div></div>`
+    const data: GraphData = await api.graph(cur.id, rebuild)
+    if (!S.graphOpen) return
+    $('grLoad')?.remove()
+    if (!data.ok || !data.nodes.length) {
+      $('grStats').textContent = data.error || 'Узлы не найдены'
+      return
+    }
+    $('grStats').textContent = `${data.stats.nodes} узлов · ${data.stats.links} связей · ${data.stats.communities} модулей · ${data.source === 'graphify' ? 'Graphify' : 'AST'}`
+    const canvas = document.getElementById('grCanvas') as HTMLCanvasElement
+    const renderInfo = (n: GraphNode | null, neighbors: GraphNode[]) => {
+      const box = document.getElementById('grInfo')
+      if (!box) return
+      if (!n) return box.classList.add('hidden')
+      box.classList.remove('hidden')
+      box.innerHTML = `<div class="gr-in-h"><b>${esc(n.label)}</b><span class="tag n">${esc(n.kind)}</span></div>${n.file ? `<div class="gr-in-f mono">${esc(n.file)}</div>` : ''}<div class="gr-in-m">Связей: ${n.degree} · модуль #${n.community + 1}</div>${n.file ? `<button class="btn sec sm" style="width:100%;justify-content:center;margin:8px 0" data-click="ui.graphOpenFile(${esc(JSON.stringify(n.file))})">${ico('file')}Открыть файл</button>` : ''}${neighbors.length ? `<div class="gr-in-lbl">Связанные узлы (${neighbors.length})</div><div class="gr-in-list">${neighbors.slice(0, 30).map((nb) => `<button data-click="ui.graphSelect(${esc(JSON.stringify(nb.id))})">${esc(nb.label)}<small>${esc(nb.kind)}</small></button>`).join('')}</div>` : ''}`
+    }
+    graphViewer = new GraphViewer(canvas, data, renderInfo)
+    const q = document.getElementById('grQ') as HTMLInputElement | null
+    if (q) q.oninput = () => graphViewer?.setQuery(q.value)
+  },
+  closeGraph() {
+    S.graphOpen = false
+    if (graphViewer) (graphViewer.destroy(), (graphViewer = null))
+    $('graphOv').classList.remove('on')
+    $('graphOv').innerHTML = ''
+    syncBrowser()
+  },
+  graphZoom: (f: number) => graphViewer?.zoomBy(f),
+  graphFit: () => graphViewer?.fit(),
+  graphSelect: (id: string) => graphViewer?.selectById(id),
+  graphOpenFile(rel: string) {
+    ui.closeGraph()
+    openWs('files')
+    setTimeout(() => ui.fsClick(rel.replace(/^\.\//, ''), false), 80)
+  },
+  async mobileModal() {
+    let st: MobileStatus = S.mobile || (await api.mobile('status'))
+    if (!st.on) st = await api.mobile('start')
+    S.mobile = st
+    renderTL()
+    modal(`<h2>Управление с телефона</h2>
+    <p class="lead">Отсканируй QR-код камерой iPhone или Android (телефон должен быть в той же Wi-Fi сети). Работает прямо в браузере без App Store — можно нажать «Поделиться → На экран Домой».</p>
+    <div class="mob-box">
+      <div class="mob-qr">${st.qrSvg}</div>
+      <div class="mob-meta">
+        <div class="mob-st"><span class="dot ${st.on ? '' : 'off'}"></span>${st.on ? (st.clients ? `Подключено устройств: ${st.clients}` : 'Пульт запущен, ждёт подключения') : 'Пульт выключен'}</div>
+        <div class="mob-url mono">${esc(st.url)}</div>
+        <div class="mob-acts">
+          <button class="btn sec sm" data-click="ui.copyMobileUrl()">${ico('copy')}Скопировать ссылку</button>
+          <button class="btn neg sm" data-click="ui.stopMobile()">Выключить пульт</button>
+        </div>
+      </div>
+    </div>
+    <div class="m-foot"><button class="btn pri" data-click="ui.closeModal()">Готово</button></div>`)
+  },
+  copyMobileUrl() {
+    if (!S.mobile?.url) return
+    navigator.clipboard.writeText(S.mobile.url)
+    toast('Ссылка пульта скопирована')
+  },
+  async stopMobile() {
+    S.mobile = await api.mobile('stop')
+    closeModal()
+    if (S.tlOpen) renderTL()
+    toast('Мобильный пульт выключен')
+  }
 }
 ;(window as any).ui = ui
 
@@ -2462,8 +2575,14 @@ async function boot() {
   })
   api.onLimits((l: Record<string, Limits>) => {
     limits = l
+    renderSide()
     if (S.drawer && S.tab === 'model') renderDrawer(false)
   })
+  api.onMobile?.((m: MobileStatus) => {
+    S.mobile = m
+    if (S.tlOpen && S.ws === 'overview') renderTL()
+  })
+  setInterval(() => renderSide(), 30_000)
   restorePanes()
   document.body.classList.toggle('side-off', S.sideOff)
   bd.paused = S.bgPaused
@@ -2609,6 +2728,7 @@ async function boot() {
   wireImgInput($('homeInput'), true)
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (S.graphOpen) return ui.closeGraph()
       if (S.planOpen) {
         S.planOpen = false
         if (cur) renderPlanbar(cur)
