@@ -280,9 +280,12 @@ function renderSide() {
   const live = team.filter((r) => !r.archived)
   const groups = [...new Set(live.map((r) => r.group).filter(Boolean))] as string[]
   const sec = (key: string, title: string, list: Summary[], fold: boolean) => list.length ? `<button class="sec sec-btn" data-click="ui.foldGroup(${esc(JSON.stringify(key))})" aria-expanded="${!fold}">${ico(fold ? 'right' : 'down')}<span>${esc(title)}</span><span class="meta">${list.length}</span></button>${fold ? '' : list.map(chatRow).join('')}` : ''
-  const html = sec('', 'Командные чаты', live.filter((r) => !r.group), false) + groups.map((g) => sec(g, g, live.filter((r) => r.group === g), S.folded.includes(g))).join('') + sec('\u0000archive', 'Архив', team.filter((r) => r.archived), !S.folded.includes('\u0000archive-open'))
+  const html = sec('__team__', 'Командные чаты', live.filter((r) => !r.group), S.folded.includes('__team__')) + groups.map((g) => sec(g, g, live.filter((r) => r.group === g), S.folded.includes(g))).join('') + sec('\u0000archive', 'Архив', team.filter((r) => r.archived), !S.folded.includes('\u0000archive-open'))
   patch($('chats'), team.length ? html : `<p class="side-note">Здесь появятся чаты команды. Начни с задачи на главном экране</p>`)
-  patch($('dms'), dms.length ? dms.map((r) => { const a = r.agents[r.dm!]; return `<button class="row ${S.view === 'chat' && cur?.id === r.id ? 'on' : ''}" data-click="ui.open('${r.id}')">${mark(a, 'sm', false, false)}<span class="grow">${HN[a.h]} <span class="sig">${esc(sig(a))}</span></span></button>` }).join('') : `<p class="side-note">Наведи на агента в чате и нажми «Личный чат». Его работа в команде не прерывается</p>`)
+  const dmsFold = S.folded.includes('__dms__')
+  patch($('dmsSec'), `${ico(dmsFold ? 'right' : 'down')}<span>Личные чаты</span><span class="meta">${dms.length}</span>`)
+  $('dmsSec').setAttribute('aria-expanded', String(!dmsFold))
+  patch($('dms'), dms.length && !dmsFold ? dms.map((r) => { const a = r.agents[r.dm!]; return `<button class="row ${S.view === 'chat' && cur?.id === r.id ? 'on' : ''}" data-click="ui.open('${r.id}')">${mark(a, 'sm', false, false)}<span class="grow">${HN[a.h]} <span class="sig">${esc(sig(a))}</span></span></button>` }).join('') : '')
   $('nickMeta').textContent = settings.nick
   $('skCount').textContent = String(S.skills.length || '')
   $('townRow').classList.toggle('on', S.view === 'town')
@@ -293,7 +296,7 @@ function renderSide() {
   const sharedN = rooms.filter((r) => r.shared).length
   $('frCount').textContent = sharedN ? String(sharedN) : ''
   $('dmsSec').classList.toggle('hidden', !dms.length)
-  $('dms').classList.toggle('hidden', !dms.length)
+  $('dms').classList.toggle('hidden', !dms.length || dmsFold)
   const harnesses: [string, boolean, string][] = [
     ['claude', !!env.claude, env.claudeVersion],
     ['codex', !!env.codex, env.codexVersion],
