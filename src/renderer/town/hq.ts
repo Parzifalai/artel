@@ -109,7 +109,6 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
 
   // состояние чата с другом
   let chatTarget = ''
-  let privateOnly = true
   let chatRoom: Room | null = null
 
   const save = () => void deps.saveHq(data)
@@ -282,20 +281,25 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
     const chatHtml = () => {
       const activeShared = chatTarget ? shared.find((r) => r.id === chatTarget) : null
       const fNick = activeShared ? friendNickFor(activeShared) : ''
-      const msgsHtml = activeShared
-        ? (chatRoom?.msgs || [])
-            .filter((m) => m.t === 'me' || m.t === 'm')
-            .slice(-30)
-            .map((m) => {
-              const isMine = m.t === 'me' && (!m.by || m.by === deps.nick())
-              const who = m.t === 'me' ? m.by || deps.nick() : chatRoom?.agents[m.a || '']?.h || 'Агент'
-              return `<div class="town-hq-msg ${isMine ? 'mine' : ''}">
-                <div class="town-hq-msg-h"><b>${esc(who)}</b><time>${esc(m.time || '')}</time></div>
-                <div class="town-hq-msg-b">${esc(m.h)}</div>
-              </div>`
-            })
-            .join('') || '<div class="town-hq-empty">Нет сообщений</div>'
-        : '<div class="town-hq-empty">Нет общих чатов с друзьями. Нажми «Пригласить друга», чтобы подключиться</div>'
+      // в «Чате с другом» показываем ТОЛЬКО сообщения людей (m.t === 'me'), агенты сюда не попадают
+      const humanMsgs = activeShared ? (chatRoom?.msgs || []).filter((m) => m.t === 'me').slice(-40) : []
+      const msgsHtml = !activeShared
+        ? '<div class="town-hq-empty">Нет общих чатов с друзьями. Нажми «Пригласить друга», чтобы подключиться</div>'
+        : !fNick
+          ? `<div class="town-hq-empty">Друг ещё не подключился к чату «${esc(activeShared.title)}»${activeShared.shared?.code ? `. Код приглашения: <b>${esc(activeShared.shared.code)}</b>` : ''}</div>`
+          : humanMsgs.length
+            ? humanMsgs
+                .map((m) => {
+                  const isMine = !m.by || m.by === deps.nick()
+                  const who = m.by || deps.nick()
+                  const body = m.h.replace(new RegExp(`^@${fNick.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+`, 'i'), '')
+                  return `<div class="town-hq-msg ${isMine ? 'mine' : ''}">
+                    <div class="town-hq-msg-h"><b>${esc(who)}</b><time>${esc(m.time || '')}</time></div>
+                    <div class="town-hq-msg-b">${esc(body)}</div>
+                  </div>`
+                })
+                .join('')
+            : `<div class="town-hq-empty">Напиши ${esc(fNick)} — агенты эти сообщения не видят</div>`
 
       return `
         <div class="town-hq-chat-top">
@@ -303,7 +307,7 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
             ${shared
               .map(
                 (r) =>
-                  `<button type="button" class="town-hq-chan ${chatTarget === r.id ? 'on' : ''}" data-hchan="${esc(r.id)}">${esc(friendNickFor(r) || r.title)} <span>${esc(r.title)}</span></button>`
+                  `<button type="button" class="town-hq-chan ${chatTarget === r.id ? 'on' : ''}" data-hchan="${esc(r.id)}">${esc(friendNickFor(r) || 'Ждёт друга')} <span>${esc(r.title)}</span></button>`
               )
               .join('')}
           </div>
@@ -311,15 +315,10 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
         </div>
         <div class="town-hq-msgs" id="hqMsgs">${msgsHtml}</div>
         ${
-          activeShared
+          activeShared && fNick
             ? `<form class="town-hq-cform" id="hqChatForm">
-                ${
-                  fNick
-                    ? `<label class="town-hq-priv"><input type="checkbox" id="hqPriv" ${privateOnly ? 'checked' : ''}><span>лично @${esc(fNick)} (без агентов)</span></label>`
-                    : ''
-                }
                 <div class="town-hq-crow">
-                  <input class="town-hq-in grow" name="text" placeholder="${fNick && privateOnly ? `Написать @${esc(fNick)}…` : `Написать в «${esc(activeShared.title)}»…`}" required>
+                  <input class="town-hq-in grow" name="text" placeholder="Написать ${esc(fNick)} (без агентов)…" required>
                   <button type="submit" class="town-btn pri">Отправить</button>
                 </div>
               </form>`
@@ -481,9 +480,6 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
       syncDraftFields()
       roomFilter = (t as HTMLSelectElement).value
       render()
-    } else if (t.id === 'hqPriv') {
-      privateOnly = (t as HTMLInputElement).checked
-      render()
     } else if (t.id === 'hqFileIn') {
       syncDraftFields()
       const files = [...((t as HTMLInputElement).files || [])].slice(0, 6)
@@ -585,7 +581,8 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
       if (!raw || !chatTarget) return
       const activeShared = sharedRooms().find((r) => r.id === chatTarget)
       const fNick = activeShared ? friendNickFor(activeShared) : ''
-      const text = privateOnly && fNick && !raw.startsWith('@') ? `@${fNick} ${raw}` : raw
+      if (!fNick) return deps.onToast('Друг ещё не подключился к этому чату')
+      const text = raw.startsWith('@') ? raw : `@${fNick} ${raw}`
       await deps.sendToRoom(chatTarget, text, false)
       await refreshChat()
       render()
