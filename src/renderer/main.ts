@@ -1705,9 +1705,10 @@ const ui: Record<string, any> = {
         openDrawer(agentId)
       },
       onOpenRoom: (roomId) => openRoom(roomId),
-      onOpenDM: async (roomId, agentId) => {
-        const dmId = await api.openDM(roomId, agentId)
-        if (dmId) openRoom(dmId)
+      onEnsureDM: (roomId, agentId) => api.openDM(roomId, agentId),
+      onListFiles: async (roomId) => {
+        const res = await api.files(roomId).catch(() => [])
+        return Array.isArray(res) ? res.map((x: any) => (typeof x === 'string' ? x : x?.path || x?.name || '')).filter(Boolean) : []
       },
       onOpenFriends: () => ui.friends(),
       onTogglePause: (roomId, running) => (running ? api.pause(roomId) : api.resume(roomId)),
@@ -2687,6 +2688,7 @@ async function boot() {
   bd = new Backdrop($('bgCanvas') as HTMLCanvasElement)
   fw = new FinishWave($('waveCanvas') as HTMLCanvasElement, () => (S.theme === 'cosmos' ? 'cosmos' : S.theme))
   api.onRoom((r: Room) => {
+    if (S.view === 'town' && townCtrl) townCtrl.onRoomUpdate(r)
     if (cur && r.id === cur.id) {
       // граф открыт — файлы, которые агенты читают или правят, загораются жёлтым
       if (graphViewer) graphTouch(r)

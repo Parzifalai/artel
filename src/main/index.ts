@@ -1301,12 +1301,19 @@ function wireCore() {
     if (!src || !a) return null
     if (src.shared && a.owner !== settings.nick) return null // личный чат — только со своими агентами: чужие работают на ПК друга
     const dmId = `dm-${id}-${agentId}`
+    const doneN = src.plan.filter((t) => t.status === 'done').length
+    const planSummary = src.plan.length ? `План: ${doneN}/${src.plan.length} готово (${src.plan.filter((t) => t.status !== 'done').slice(0, 4).map((t) => `${t.title} [${t.status}]`).join('; ')}). ` : ''
+    const teamSummary = src.members.map((mid) => src.agents[mid]).filter(Boolean).map((m) => `${m.lead ? 'Староста' : m.watch ? 'Дозорный' : m.h}: ${m.status} (${m.doing || 'свободен'})`).join('; ')
+    const liveNote = `Проект «${src.title}» (${src.cwd}), фаза: ${src.phase}${src.paused ? ' (на паузе)' : ''}. ${planSummary}Команда сейчас: ${teamSummary}. Отвечай по этому проекту коротко и по делу, не меняя файлы без прямой просьбы.`
     if (!engines.has(dmId)) {
-      const copy = { ...a, allowed: [...a.allowed], ctx: 0, needsClean: false, sessionId: undefined, fork: a.h === 'claude' ? a.sessionId : undefined, note: `${a.doing} в чате «${src.title}»`, status: 'idle' as const, tok: 0 }
+      const copy = { ...a, allowed: [...a.allowed], ctx: 0, needsClean: false, sessionId: undefined, fork: a.h === 'claude' ? a.sessionId : undefined, note: liveNote, status: 'idle' as const, tok: 0 }
       const room: Room = { id: dmId, title: src.title, cwd: src.cwd, mode: 'dm', members: [agentId], agents: { [agentId]: copy }, msgs: [], tl: [], raw: {}, plan: [], turn: 0, max: 999, paused: false, phase: 'idle', dm: agentId, created: Date.now(), updated: Date.now() }
-      room.msgs.push({ id: 'w', t: 'ev', time: new Date().toTimeString().slice(0, 5), ico: 'chat', h: 'Личный чат. Работа агента в команде продолжается, здесь только вы двое' })
+      room.msgs.push({ id: 'w', t: 'ev', time: new Date().toTimeString().slice(0, 5), ico: 'chat', h: 'Личный чат по проекту. Основной чат не засоряется.' })
       engines.set(dmId, new RoomEngine(room, ctx))
       pushRoom(room)
+    } else {
+      const dmRoom = engines.get(dmId)?.room
+      if (dmRoom?.agents[agentId]) dmRoom.agents[agentId].note = liveNote
     }
     return dmId
   })

@@ -366,13 +366,17 @@ interface AgentRig {
   screen?: THREE.MeshStandardMaterial
   smoke?: SmokePuff[]
 }
+interface WinSlot {
+  agentId: string
+  mat: THREE.MeshStandardMaterial
+}
 interface HouseRig {
   r: TownRoom
   g: THREE.Group
   w: number
   topY: number
   base: THREE.Vector3
-  winMats: THREE.MeshStandardMaterial[]
+  winSlots: WinSlot[]
   shopMat: THREE.MeshStandardMaterial
   lanternMat: THREE.MeshStandardMaterial
   signMat: THREE.MeshStandardMaterial
@@ -537,7 +541,9 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
     g.add(canopy, soffit)
 
     // верхние этажи: современная архитектура с межэтажными поясами, панорамными окнами и террасой наверху
-    const winMats: THREE.MeshStandardMaterial[] = []
+    // окна привязаны 1-к-1 к агентам: сколько агентов — столько окон, каждое с мягким оттенком цвета агента
+    const winSlots: WinSlot[] = []
+    let agCursor = 0
     for (let f = 0; f < upperFloors; f++) {
       const isPenthouse = upperFloors >= 3 && f === upperFloors - 1
       const fw = isPenthouse ? w * 0.78 : w + 0.06
@@ -578,14 +584,20 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
         }
       }
 
-      // широкие современные панорамные окна (ленточное остекление с тонкими переплётами)
-      const panes = Math.max(2, Math.round(fw / 1.45))
+      // распределяем окна агентов по этажам: ровно столько окон, сколько агентов в команде
+      const remAgents = Math.max(0, agCount - agCursor)
+      const remFloors = upperFloors - f
+      const panes = remAgents > 0 ? Math.max(1, Math.ceil(remAgents / remFloors)) : 0
       const marginX = !isPenthouse && w >= 5.2 ? 0.55 : 0.36
       const spanW = fw - marginX * 2
-      const winW = Math.max(0.65, spanW / panes - 0.16)
-      for (let i = 0; i < panes; i++) {
-        const wm = new THREE.MeshStandardMaterial({ color: '#14161b', emissive: P.amber, emissiveIntensity: 0, roughness: 0.25 })
-        winMats.push(wm)
+      const winW = panes ? Math.min(2.2, Math.max(0.75, spanW / panes - 0.18)) : 0
+      for (let i = 0; i < panes && agCursor < agCount; i++) {
+        const ag = r.agents[agCursor++]
+        // тёплый янтарь, мягко подкрашенный цветом программы агента
+        const tint = new THREE.Color(P.amber).lerp(new THREE.Color(MASCOT[ag.h]), 0.34)
+        const darkTint = new THREE.Color('#14161b').lerp(new THREE.Color(MASCOT[ag.h]), 0.14)
+        const wm = new THREE.MeshStandardMaterial({ color: darkTint, emissive: tint, emissiveIntensity: 0, roughness: 0.25 })
+        winSlots.push({ agentId: ag.id, mat: wm })
         const wx = fx - spanW / 2 + (spanW / panes) * (i + 0.5)
         const wz = fz + fd / 2
         const frame = new THREE.Mesh(new THREE.BoxGeometry(winW + 0.1, floorH - 0.34, 0.08), trim)
@@ -669,7 +681,7 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
     overlay.append(label)
     const rig: HouseRig = {
       r, g, w, topY, base: new THREE.Vector3(x, y0, z),
-      winMats, shopMat, lanternMat, signMat, signTitle: r.title,
+      winSlots, shopMat, lanternMat, signMat, signTitle: r.title,
       agents: new Map(), agentNodes: [], mullions: [],
       label, heat: -1, doneAt: r.phase === 'done' ? -10 : -1, pick
     }
@@ -1327,16 +1339,18 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
       const breathe = waiting && !still ? 0.75 + 0.25 * Math.sin(t * 2.2) : 1
       const doneElapsed = isDone && h.doneAt >= 0 ? t - h.doneAt : 99
 
-      h.winMats.forEach((m, i) => {
+      h.winSlots.forEach((slot, i) => {
+        const m = slot.mat
         if (isDone) {
-          // в «готово» окна второго этажа гаснут по одному за ~2 с
-          const offAt = (i / Math.max(1, h.winMats.length)) * 1.8
+          // в «готово» окна гаснут по одному за ~2 с
+          const offAt = (i / Math.max(1, h.winSlots.length)) * 1.8
           const want = doneElapsed < offAt ? 1.1 : 0.02
           m.emissiveIntensity = m.userData.init ? damp(m.emissiveIntensity, want, 4, dt) : ((m.userData.init = 1), want)
         } else {
-          const on = h.heat > 0.3 ? (i + Math.floor(h.heat * 5)) % 3 !== 2 || h.heat > 0.8 : i === 0 && h.heat > 0.05
-          const want = on ? 1.6 * h.heat * breathe + 0.25 : 0.02
-          m.emissiveIntensity = m.userData.init ? damp(m.emissiveIntensity, want, 3, dt) : ((m.userData.init = 1), want)
+          // горит ровно столько окон, сколько агентов сейчас работает (или ждёт ответа)
+          const ag = r.agents.find((x) => x.id === slot.agentId)
+          const want = r.paused ? 0.02 : ag?.status === 'work' ? 1.65 : ag?.status === 'wait' ? 1.3 * breathe : 0.02
+          m.emissiveIntensity = m.userData.init ? damp(m.emissiveIntensity, want, 3.5, dt) : ((m.userData.init = 1), want)
         }
       })
       // латунный фонарь над дверью: горит, пока чат в done

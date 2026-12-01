@@ -14,7 +14,8 @@ export interface TownViewDeps {
   agentColor: (a: Agent) => string
   onOpenDrawer: (roomId: string, agentId: string) => void
   onOpenRoom: (roomId: string) => void
-  onOpenDM: (roomId: string, agentId: string) => void
+  onEnsureDM: (roomId: string, agentId: string) => Promise<string | null>
+  onListFiles: (roomId: string) => Promise<string[]>
   onOpenFriends: () => void
   onTogglePause: (roomId: string, paused: boolean) => void
   onStopAgent: (roomId: string, agentId: string) => void
@@ -35,6 +36,7 @@ export interface TownViewDeps {
 
 export interface TownController {
   update(list: TownSummary[]): void
+  onRoomUpdate(r: Room): void
   focus(id: string, instant?: boolean): void
   openHQ(tab?: 'board' | 'chat'): void
   setFilter(f: 'all' | 'mine' | 'friend'): void
@@ -129,6 +131,9 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
   let selectedId: string | null = null
   let editingRename = false
   let selectedAgent: { roomId: string; agentId: string } | null = null
+  let agentMode: 'info' | 'dm' = 'info'
+  let dmRoomId: string | null = null
+  let dmRoom: Room | null = null
   let agentSteps: { k: string; text: string }[] = []
   let agentFullRoom: Room | null = null
   let waitIdx = 0
@@ -140,8 +145,8 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
     nick: deps.nick,
     loadHq: deps.onLoadHq,
     saveHq: deps.onSaveHq,
-    loadRoom: deps.onLoadRoom,
     sendToRoom: deps.onSendToRoom,
+    listFiles: deps.onListFiles,
     openFriends: deps.onOpenFriends,
     onToast: deps.onToast
   })
@@ -244,12 +249,28 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
     }
   }
 
-  async function openAgentCard(roomId: string, agentId: string) {
+  async function openAgentCard(roomId: string, agentId: string, mode: 'info' | 'dm' = 'info') {
+    const same = selectedAgent?.roomId === roomId && selectedAgent?.agentId === agentId
     selectedAgent = { roomId, agentId }
     selectedId = roomId
+    if (!same) {
+      agentMode = mode
+      dmRoomId = null
+      dmRoom = null
+      agentSteps = []
+    } else if (mode === 'dm') {
+      agentMode = 'dm'
+    }
     cardEl.classList.remove('on')
-    agentSteps = []
     renderAgentCard()
+    if (agentMode === 'dm') {
+      const id = dmRoomId || (await deps.onEnsureDM(roomId, agentId))
+      if (id && selectedAgent?.roomId === roomId && selectedAgent?.agentId === agentId) {
+        dmRoomId = id
+        dmRoom = await deps.onLoadRoom(id).catch(() => null)
+        renderAgentCard()
+      }
+    }
     const [raw, full] = await Promise.all([deps.onLoadRaw(roomId, agentId).catch(() => []), deps.onLoadRoom(roomId).catch(() => null)])
     if (selectedAgent?.roomId === roomId && selectedAgent?.agentId === agentId) {
       agentSteps = formatRawSteps(raw)
@@ -260,6 +281,9 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
 
   function closeAgentCard(backToHouse = false) {
     selectedAgent = null
+    agentMode = 'info'
+    dmRoomId = null
+    dmRoom = null
     agentCardEl.classList.remove('on')
     if (backToHouse && selectedId) renderCard(selectedId)
   }
@@ -307,9 +331,34 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
       : ''
 
     const stCls = a.status === 'wait' ? 'wait' : a.status === 'work' ? 'work' : a.status === 'error' ? 'err' : ''
+    const dmMsgs = (dmRoom?.msgs || []).filter((m) => m.t === 'me' || m.t === 'm' || m.t === 'error')
+    const dmAg = dmRoom?.agents?.[agentId]
+    const dmBusy = dmAg?.status === 'work'
+    const dmHtml = `
+      <div class="town-dm-list" id="townDmList">
+        ${
+          dmMsgs.length
+            ? dmMsgs
+                .slice(-24)
+                .map(
+                  (m) => `<div class="town-dm-msg ${m.t === 'me' ? 'me' : m.t === 'error' ? 'err' : ''}">
+                    <div class="town-dm-b">${esc(m.h)}</div>
+                    <time>${esc(m.time || '')}</time>
+                  </div>`
+                )
+                .join('')
+            : `<div class="town-dm-empty">Спроси по проекту «${esc(r.title)}» — ответ придёт сюда, основной чат не засорится</div>`
+        }
+        ${dmBusy ? `<div class="town-dm-msg live"><div class="town-dm-b">${esc(dmAg?.live || dmAg?.doing || 'думает…')}</div></div>` : ''}
+      </div>`
+
     agentCardEl.innerHTML = `
       <div class="town-a-top">
         <button type="button" class="town-a-back" data-aact="back">← ${esc(r.title)}</button>
+        <div class="town-seg town-a-seg">
+          <button type="button" data-aact="mode-info" class="${agentMode === 'info' ? 'on' : ''}">Статус</button>
+          <button type="button" data-aact="mode-dm" class="${agentMode === 'dm' ? 'on' : ''}">Чат</button>
+        </div>
         <button type="button" class="town-hq-close sm" data-aact="close" aria-label="Закрыть">×</button>
       </div>
       <div class="town-a-head">
@@ -319,6 +368,10 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
         </div>
         <span class="town-a-st ${stCls}"><i class="town-dot ${stCls}"></i>${STATUS_RU[a.status]}</span>
       </div>
+      ${
+        agentMode === 'dm'
+          ? dmHtml
+          : `
       <div class="town-a-doing">${esc(a.doing || 'свободен')}</div>
       ${a.live ? `<div class="town-a-live">${esc(a.live)}</div>` : ''}
       <div class="town-c-plan town-a-ctx">
@@ -326,17 +379,20 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
         <span>контекст ${ctxUsed}/${ctxMax}k</span>
       </div>
       ${pendingHtml}
-      ${stepsHtml}
+      ${stepsHtml}`
+      }
       <form class="town-a-form" id="townAgentForm">
-        <input class="town-hq-in grow" name="text" placeholder="Написать ${esc(a.name)}…" required>
+        <input class="town-hq-in grow" name="text" placeholder="Спросить ${esc(a.name)} по проекту…" required>
         <button type="submit" class="town-btn pri">Сказать</button>
       </form>
       <div class="town-a-acts">
         ${a.status === 'work' ? `<button type="button" class="town-btn town-stop-btn" data-aact="stop">Остановить</button>` : ''}
-        <button type="button" class="town-btn" data-aact="dm">Личный чат</button>
+        <button type="button" class="town-btn" data-aact="dm">${agentMode === 'dm' && dmRoomId ? 'В окне чата' : 'Личный чат'}</button>
         <button type="button" class="town-btn town-a-drawer" data-aact="drawer">Подробно</button>
       </div>`
     agentCardEl.classList.add('on')
+    const dmBox = agentCardEl.querySelector<HTMLElement>('#townDmList')
+    if (dmBox) dmBox.scrollTop = dmBox.scrollHeight
   }
 
   function renderFeed() {
@@ -476,11 +532,17 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
     if (!act) return
     if (act.dataset.aact === 'back') closeAgentCard(true)
     else if (act.dataset.aact === 'close') closeAgentCard(false)
-    else if (act.dataset.aact === 'stop') {
+    else if (act.dataset.aact === 'mode-info') {
+      agentMode = 'info'
+      renderAgentCard()
+    } else if (act.dataset.aact === 'mode-dm') {
+      void openAgentCard(roomId, agentId, 'dm')
+    } else if (act.dataset.aact === 'stop') {
       deps.onStopAgent(roomId, agentId)
       deps.onToast('Остановлен')
     } else if (act.dataset.aact === 'dm') {
-      deps.onOpenDM(roomId, agentId)
+      if (agentMode === 'dm' && dmRoomId) deps.onOpenRoom(dmRoomId)
+      else void openAgentCard(roomId, agentId, 'dm')
     } else if (act.dataset.aact === 'drawer') {
       deps.onOpenDrawer(roomId, agentId)
     }
@@ -495,10 +557,15 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
       const inp = form.querySelector<HTMLInputElement>('input[name="text"]')
       const text = (inp?.value || '').trim()
       if (!text) return
-      const prefix = agentId === 'lead' ? '' : `@${agentId} `
-      await deps.onSendToRoom(roomId, prefix + text, false)
       if (inp) inp.value = ''
-      deps.onToast('Отправлено агенту')
+      // отправляем в отдельный личный чат по проекту прямо в окне Города — основной чат не трогаем
+      const id = dmRoomId || (await deps.onEnsureDM(roomId, agentId))
+      if (!id) return deps.onToast('Личный чат доступен только со своими агентами')
+      dmRoomId = id
+      agentMode = 'dm'
+      await deps.onSendToRoom(id, text, false)
+      dmRoom = await deps.onLoadRoom(id).catch(() => dmRoom)
+      renderAgentCard()
     } else if (form.dataset.aask) {
       e.preventDefault()
       const inp = form.querySelector<HTMLInputElement>('input[name="ans"]')
@@ -592,6 +659,16 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
             }
           })
           .catch(() => {})
+      }
+    },
+    onRoomUpdate(r: Room) {
+      if (dmRoomId && r.id === dmRoomId && selectedAgent) {
+        dmRoom = r
+        renderAgentCard()
+      }
+      if (selectedAgent && r.id === selectedAgent.roomId) {
+        agentFullRoom = r
+        renderAgentCard()
       }
     },
     focus(id: string, instant = false) {
