@@ -367,7 +367,7 @@ interface AgentRig {
   smoke?: SmokePuff[]
 }
 interface WinSlot {
-  agentId: string
+  agentId: string | null
   mat: THREE.MeshStandardMaterial
 }
 interface HouseRig {
@@ -584,20 +584,17 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
         }
       }
 
-      // распределяем окна агентов по этажам: ровно столько окон, сколько агентов в команде
-      const remAgents = Math.max(0, agCount - agCursor)
-      const remFloors = upperFloors - f
-      const panes = remAgents > 0 ? Math.max(1, Math.ceil(remAgents / remFloors)) : 0
+      // полная архитектурная сетка окон на каждом этаже; первые N окон закреплены за агентами и подкрашены их цветом
+      const panes = Math.max(2, Math.round(fw / 1.45))
       const marginX = !isPenthouse && w >= 5.2 ? 0.55 : 0.36
       const spanW = fw - marginX * 2
-      const winW = panes ? Math.min(2.2, Math.max(0.75, spanW / panes - 0.18)) : 0
-      for (let i = 0; i < panes && agCursor < agCount; i++) {
-        const ag = r.agents[agCursor++]
-        // тёплый янтарь, мягко подкрашенный цветом программы агента
-        const tint = new THREE.Color(P.amber).lerp(new THREE.Color(MASCOT[ag.h]), 0.34)
-        const darkTint = new THREE.Color('#14161b').lerp(new THREE.Color(MASCOT[ag.h]), 0.14)
+      const winW = Math.max(0.65, spanW / panes - 0.16)
+      for (let i = 0; i < panes; i++) {
+        const ag = agCursor < agCount ? r.agents[agCursor++] : null
+        const tint = ag ? new THREE.Color(P.amber).lerp(new THREE.Color(MASCOT[ag.h]), 0.55) : new THREE.Color(P.amber)
+        const darkTint = ag ? new THREE.Color('#15171c').lerp(new THREE.Color(MASCOT[ag.h]), 0.18) : new THREE.Color('#14161b')
         const wm = new THREE.MeshStandardMaterial({ color: darkTint, emissive: tint, emissiveIntensity: 0, roughness: 0.25 })
-        winSlots.push({ agentId: ag.id, mat: wm })
+        winSlots.push({ agentId: ag ? ag.id : null, mat: wm })
         const wx = fx - spanW / 2 + (spanW / panes) * (i + 0.5)
         const wz = fz + fd / 2
         const frame = new THREE.Mesh(new THREE.BoxGeometry(winW + 0.1, floorH - 0.34, 0.08), trim)
@@ -1347,9 +1344,9 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
           const want = doneElapsed < offAt ? 1.1 : 0.02
           m.emissiveIntensity = m.userData.init ? damp(m.emissiveIntensity, want, 4, dt) : ((m.userData.init = 1), want)
         } else {
-          // горит ровно столько окон, сколько агентов сейчас работает (или ждёт ответа)
-          const ag = r.agents.find((x) => x.id === slot.agentId)
-          const want = r.paused ? 0.02 : ag?.status === 'work' ? 1.65 : ag?.status === 'wait' ? 1.3 * breathe : 0.02
+          // окно агента горит его цветом, пока он работает (или дышит, если ждёт); остальные окна тёмные
+          const ag = slot.agentId ? r.agents.find((x) => x.id === slot.agentId) : null
+          const want = !ag || r.paused ? 0.02 : ag.status === 'work' ? 1.65 : ag.status === 'wait' ? 1.3 * breathe : 0.04
           m.emissiveIntensity = m.userData.init ? damp(m.emissiveIntensity, want, 3.5, dt) : ((m.userData.init = 1), want)
         }
       })
