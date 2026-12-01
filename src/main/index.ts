@@ -1306,7 +1306,8 @@ function wireCore() {
     const teamSummary = src.members.map((mid) => src.agents[mid]).filter(Boolean).map((m) => `${m.lead ? 'Староста' : m.watch ? 'Дозорный' : m.h}: ${m.status} (${m.doing || 'свободен'})`).join('; ')
     const liveNote = `Проект «${src.title}» (${src.cwd}), фаза: ${src.phase}${src.paused ? ' (на паузе)' : ''}. ${planSummary}Команда сейчас: ${teamSummary}. Отвечай по этому проекту коротко и по делу, не меняя файлы без прямой просьбы.`
     if (!engines.has(dmId)) {
-      const copy = { ...a, allowed: [...a.allowed], ctx: 0, needsClean: false, sessionId: undefined, fork: a.h === 'claude' ? a.sessionId : undefined, note: liveNote, status: 'idle' as const, tok: 0 }
+      // для Старосты и Дозорного не форкаем сессию (в основном чате они отвечают строгим JSON {"ok":true} / {"say":...})
+      const copy = { ...a, allowed: [...a.allowed], ctx: 0, needsClean: false, sessionId: undefined, fork: a.h === 'claude' && !a.watch && !a.lead ? a.sessionId : undefined, note: liveNote, status: 'idle' as const, tok: 0 }
       const room: Room = { id: dmId, title: src.title, cwd: src.cwd, mode: 'dm', members: [agentId], agents: { [agentId]: copy }, msgs: [], tl: [], raw: {}, plan: [], turn: 0, max: 999, paused: false, phase: 'idle', dm: agentId, created: Date.now(), updated: Date.now() }
       room.msgs.push({ id: 'w', t: 'ev', time: new Date().toTimeString().slice(0, 5), ico: 'chat', h: 'Личный чат по проекту. Основной чат не засоряется.' })
       engines.set(dmId, new RoomEngine(room, ctx))
