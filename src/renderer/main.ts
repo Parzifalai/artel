@@ -39,6 +39,7 @@ const S = {
   joinDir: '', // куда скачать проект общего чата
   addRoom: '', // «+» в шапке чата: в какой чат добавить агента
   folded: JSON.parse(localStorage.getItem('artel.folded') || '[]') as string[], // свёрнутые группы чатов
+  townHidden: JSON.parse(localStorage.getItem('artel.townHidden') || '[]') as string[], // чаты, скрытые в «Городе»
   relay: '', // адрес сервера-посредника (для вкладки «Друзья»)
   cwd: '',
   mode: 'auto',
@@ -1719,6 +1720,8 @@ const ui: Record<string, any> = {
       onAnswer: (roomId, msgId, text) => api.answer(roomId, msgId, text),
       onLoadHq: () => api.hq(),
       onSaveHq: (data) => api.hqSave(data),
+      hiddenIds: () => S.townHidden,
+      onToggleHide: (id) => ui.toggleHideTown(id),
       onToast: (msg) => toast(msg),
       onNewTask: () => ui.home(),
       onToggleSide: () => ui.toggleSide2()
@@ -1732,6 +1735,14 @@ const ui: Record<string, any> = {
   },
   townFilter(f: 'all' | 'mine' | 'friend') {
     townCtrl?.setFilter(f)
+  },
+  toggleHideTown(id: string) {
+    closePop()
+    const i = S.townHidden.indexOf(id)
+    if (i >= 0) S.townHidden.splice(i, 1)
+    else S.townHidden.push(id)
+    localStorage.setItem('artel.townHidden', JSON.stringify(S.townHidden))
+    if (S.view === 'town' && townCtrl) townCtrl.update(rooms)
   },
   togglePick(id: string) {
     S.workers.has(id) ? S.workers.delete(id) : S.workers.add(id)
@@ -2406,9 +2417,10 @@ const ui: Record<string, any> = {
     if (!r) return
     const groups = [...new Set(rooms.map((x) => x.group).filter(Boolean))] as string[]
     const n = esc(JSON.stringify(id))
+    const hiddenInTown = S.townHidden.includes(id)
     popOpen(
       b,
-      `${optRow(false, 'Переименовать', '', `ui.renameChat(${n})`)}<hr><div class="lbl">Группа</div>${groups.filter((g) => g !== r.group).map((g) => optRow(false, g, '', `ui.setGroup(${n},${esc(JSON.stringify(g))})`)).join('')}${optRow(false, 'Новая группа…', '', `ui.newGroup(${n})`)}${r.group ? optRow(false, 'Убрать из группы', `сейчас: ${r.group}`, `ui.setGroup(${n},'')`) : ''}<hr>${optRow(false, r.archived ? 'Вернуть из архива' : 'В архив', r.archived ? '' : 'Чат спрячется вниз, в «Архив»', `ui.archiveChat(${n},${!r.archived})`)}${optRow(false, 'Удалить', 'Файлы проекта останутся на месте', `ui.deleteRoom(${n})`)}`,
+      `${optRow(false, 'Переименовать', '', `ui.renameChat(${n})`)}${!r.dm ? optRow(false, hiddenInTown ? 'Показать в городе' : 'Скрыть в городе', '', `ui.toggleHideTown(${n})`) : ''}<hr><div class="lbl">Группа</div>${groups.filter((g) => g !== r.group).map((g) => optRow(false, g, '', `ui.setGroup(${n},${esc(JSON.stringify(g))})`)).join('')}${optRow(false, 'Новая группа…', '', `ui.newGroup(${n})`)}${r.group ? optRow(false, 'Убрать из группы', `сейчас: ${r.group}`, `ui.setGroup(${n},'')`) : ''}<hr>${optRow(false, r.archived ? 'Вернуть из архива' : 'В архив', r.archived ? '' : 'Чат спрячется вниз, в «Архив»', `ui.archiveChat(${n},${!r.archived})`)}${optRow(false, 'Удалить', 'Файлы проекта останутся на месте', `ui.deleteRoom(${n})`)}`,
       260
     )
   },

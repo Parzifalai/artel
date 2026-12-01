@@ -102,7 +102,7 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
       const filtered = roomFilter ? data.tasks.filter((t) => t.roomId === roomFilter) : data.tasks
       return `
         <form class="town-hq-form" id="hqAddForm">
-          <input class="town-hq-in grow" name="title" placeholder="Новая задача (например: доделать мобильное меню)…" required maxlength="140">
+          <input class="town-hq-in grow" name="title" placeholder="Новая задача…" required maxlength="140">
           <select class="town-hq-sel" name="priority" title="Приоритет">
             <option value="med">средний</option>
             <option value="high">срочный</option>
@@ -112,20 +112,19 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
             ${[...assignees].map((a) => `<option value="${esc(a)}">${esc(a)}</option>`).join('')}
           </select>
           <select class="town-hq-sel" name="roomId" title="Мастерская">
-            <option value="">без мастерской</option>
+            <option value="">без проекта</option>
             ${teams.map((r) => `<option value="${esc(r.id)}" ${roomFilter === r.id ? 'selected' : ''}>${esc(r.title)}</option>`).join('')}
           </select>
           <button type="submit" class="town-btn pri">Добавить</button>
         </form>
         <div class="town-hq-subbar">
           <div class="town-hq-filter">
-            <span>Мастерская:</span>
+            <span>Проект:</span>
             <select class="town-hq-sel sm" id="hqRoomFilter">
               <option value="">все (${data.tasks.length})</option>
               ${teams.map((r) => `<option value="${esc(r.id)}" ${roomFilter === r.id ? 'selected' : ''}>${esc(r.title)}</option>`).join('')}
             </select>
           </div>
-          <span class="town-hq-hint">Задачи сохраняются локально и могут отправляться в любую мастерскую одним кликом</span>
         </div>
         <div class="town-hq-cols">
           ${COLS.map(([colId, colName], ci) => {
@@ -133,32 +132,28 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
             return `<div class="town-hq-col">
               <div class="town-hq-col-h"><b>${colName}</b><span>${list.length}</span></div>
               <div class="town-hq-col-b">
-                ${
-                  list.length
-                    ? list
-                        .map((t) => {
-                          const rm = t.roomId ? teams.find((x) => x.id === t.roomId) : null
-                          return `<article class="town-hq-task" data-tid="${esc(t.id)}">
-                            <div class="town-hq-task-top">
-                              <span class="town-hq-prio ${t.priority}">${PRIO_LABEL[t.priority]}</span>
-                              <button type="button" class="town-hq-x" data-tdel="${esc(t.id)}" title="Удалить">×</button>
-                            </div>
-                            <div class="town-hq-task-t">${esc(t.title)}</div>
-                            ${t.desc ? `<div class="town-hq-task-d">${esc(t.desc)}</div>` : ''}
-                            <div class="town-hq-task-meta">
-                              <span>${esc(t.assignee)}</span>
-                              ${rm ? `<span>· ${esc(rm.title)}</span>` : ''}
-                            </div>
-                            <div class="town-hq-task-acts">
-                              ${ci > 0 ? `<button type="button" class="town-hq-mini" data-tmove="${esc(t.id)}:${COLS[ci - 1][0]}" title="Переместить левее">←</button>` : ''}
-                              ${ci < COLS.length - 1 ? `<button type="button" class="town-hq-mini" data-tmove="${esc(t.id)}:${COLS[ci + 1][0]}" title="Переместить правее">→</button>` : ''}
-                              ${rm && colId !== 'done' ? `<button type="button" class="town-hq-mini acc" data-tsend="${esc(t.id)}" title="Отправить задачу в чат мастерской">В работу</button>` : ''}
-                            </div>
-                          </article>`
-                        })
-                        .join('')
-                    : '<div class="town-hq-empty">Пусто</div>'
-                }
+                ${list
+                  .map((t) => {
+                    const rm = t.roomId ? teams.find((x) => x.id === t.roomId) : null
+                    return `<article class="town-hq-task" data-tid="${esc(t.id)}">
+                      <div class="town-hq-task-top">
+                        <span class="town-hq-prio ${t.priority}">${PRIO_LABEL[t.priority]}</span>
+                        <button type="button" class="town-hq-x" data-tdel="${esc(t.id)}" title="Удалить">×</button>
+                      </div>
+                      <div class="town-hq-task-t">${esc(t.title)}</div>
+                      ${t.desc ? `<div class="town-hq-task-d">${esc(t.desc)}</div>` : ''}
+                      <div class="town-hq-task-meta">
+                        <span>${esc(t.assignee)}</span>
+                        ${rm ? `<span>· ${esc(rm.title)}</span>` : ''}
+                      </div>
+                      <div class="town-hq-task-acts">
+                        ${ci > 0 ? `<button type="button" class="town-hq-mini" data-tmove="${esc(t.id)}:${COLS[ci - 1][0]}" title="Левее">←</button>` : ''}
+                        ${ci < COLS.length - 1 ? `<button type="button" class="town-hq-mini" data-tmove="${esc(t.id)}:${COLS[ci + 1][0]}" title="Правее">→</button>` : ''}
+                        ${rm && colId !== 'done' ? `<button type="button" class="town-hq-mini acc" data-tsend="${esc(t.id)}">В работу</button>` : ''}
+                      </div>
+                    </article>`
+                  })
+                  .join('')}
               </div>
             </div>`
           }).join('')}
@@ -189,7 +184,7 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
                 <div class="town-hq-msg-b">${esc(n.text)}</div>
               </div>`
             )
-            .join('') || '<div class="town-hq-empty">Здесь можно оставлять заметки штаба или выбрать общий чат с другом выше</div>'
+            .join('') || '<div class="town-hq-empty">Нет сообщений</div>'
 
       return `
         <div class="town-hq-chat-top">
@@ -220,10 +215,7 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
 
     modal.innerHTML = `<div class="town-hq-panel" role="dialog" aria-modal="true" aria-label="Главный офис">
       <header class="town-hq-head">
-        <div>
-          <h2>Главный офис</h2>
-          <span class="town-hq-sub">доска задач и связь с командой</span>
-        </div>
+        <h2>Главный офис</h2>
         <div class="town-seg">
           <button type="button" data-htab="board" class="${tab === 'board' ? 'on' : ''}">Задачи (${data.tasks.length})</button>
           <button type="button" data-htab="chat" class="${tab === 'chat' ? 'on' : ''}">Переписка${shared.length ? ` (${shared.length})` : ''}</button>

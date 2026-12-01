@@ -1424,28 +1424,33 @@ body.side-off .town-side-btn{display:inline-flex}
 .town-sr ul{list-style:none;padding-left:14px}
 .town-sr button{color:var(--t1);font-size:13px;padding:3px 6px;border-radius:6px;display:block;text-align:left}
 .town-sr button:focus-visible{outline:2px solid var(--town-amber);outline-offset:1px}
-/* переименование мастерской прямо в карточке */
+/* переименование и скрытие мастерской */
 .town-c-title{display:flex;align-items:center;gap:8px}
 .town-c-title h2{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:text}
-.town-ren-btn{width:26px;height:26px;border-radius:7px;color:var(--t3);display:grid;place-items:center;font-size:13px;transition:background-color .15s var(--ease),color .15s var(--ease)}
+.town-ren-btn{padding:2px 7px;border-radius:6px;color:var(--t3);font-size:12px;transition:background-color .15s var(--ease),color .15s var(--ease)}
 .town-ren-btn:hover{background:var(--town-s2);color:var(--t1)}
 .town-ren-form{display:flex;align-items:center;gap:6px}
 .town-ren-in{flex:1;min-width:0;height:30px;padding:0 10px;border-radius:8px;background:var(--town-s2);border:1px solid rgba(255,180,92,.45);color:var(--t1);font-size:15px;outline:0}
-.town-ren-ok{width:30px;height:30px;border-radius:8px;background:#e9e6df;color:#16181c;font-weight:600;display:grid;place-items:center}
+.town-hide-link{margin-top:10px;width:100%;padding:5px 0;font-size:12px;color:var(--t3);text-align:center;border-radius:7px;transition:color .15s var(--ease),background-color .15s var(--ease)}
+.town-hide-link:hover{color:var(--t2);background:var(--town-s2)}
+.town-hid-wrap{position:relative}
+.town-hid-pop{position:absolute;top:calc(100% + 6px);right:0;min-width:220px;max-height:260px;overflow:auto;padding:6px;border-radius:10px;background:var(--town-s1);border:1px solid var(--hair);display:flex;flex-direction:column;gap:2px;z-index:5}
+.town-hid-pop button{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 8px;border-radius:7px;font-size:12.5px;color:var(--t1);text-align:left;cursor:pointer}
+.town-hid-pop button:hover{background:var(--town-s2)}
+.town-hid-pop button small{color:var(--town-amber);font-size:11.5px}
 /* карточка агента прямо в Городе */
-.town-acard{width:356px;max-height:calc(100% - 96px);overflow:auto;display:flex;flex-direction:column;gap:12px}
-.town-a-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:-4px}
+.town-acard{width:348px;max-height:calc(100% - 96px);overflow:auto;display:flex;flex-direction:column;gap:10px}
+.town-a-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:-2px}
 .town-a-back{font-size:12.5px;color:var(--t3);padding:3px 6px;border-radius:6px;margin-left:-6px;transition:color .15s var(--ease),background-color .15s var(--ease)}
 .town-a-back:hover{color:var(--t1);background:var(--town-s2)}
 .town-a-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
 .town-a-head h2{font-size:17px;font-weight:500;color:var(--t1)}
 .town-a-meta{font-size:12px;color:var(--t3)}
-.town-a-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:99px;background:var(--town-s2);border:1px solid var(--hair);font-size:11.5px;color:var(--t2);white-space:nowrap}
-.town-a-pill.work,.town-a-pill.wait{color:var(--town-amber);border-color:rgba(255,180,92,.35)}
+.town-a-st{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--t2);white-space:nowrap;padding-top:3px}
+.town-a-st.work,.town-a-st.wait{color:var(--town-amber)}
 .town-a-sec{font-size:11.5px;color:var(--t3);margin-bottom:4px}
-.town-a-now{padding:10px 12px;border-radius:10px;background:var(--town-s2);border:1px solid var(--hair)}
-.town-a-doing{font-size:13px;color:var(--t1);line-height:1.4}
-.town-a-live{margin-top:6px;padding-top:6px;border-top:1px solid var(--hair);font-size:12px;color:var(--t2);line-height:1.4;word-break:break-word}
+.town-a-doing{font-size:13.5px;color:var(--t1);line-height:1.4}
+.town-a-live{font-size:12px;color:var(--t2);line-height:1.4;word-break:break-word;margin-top:-4px}
 .town-a-ctx{margin:0}
 .town-a-wait{padding:10px 12px;border-radius:10px;background:rgba(255,180,92,.08);border:1px solid rgba(255,180,92,.32);display:flex;flex-direction:column;gap:8px}
 .town-a-wt{font-size:12px;font-weight:500;color:var(--town-amber)}

@@ -26,6 +26,8 @@ export interface TownViewDeps {
   onAnswer: (roomId: string, msgId: string, text: string) => Promise<unknown>
   onLoadHq: () => Promise<HqData>
   onSaveHq: (data: HqData) => Promise<boolean>
+  hiddenIds: () => string[]
+  onToggleHide: (roomId: string) => void
   onToast: (msg: string) => void
   onNewTask: () => void
   onToggleSide: () => void
@@ -84,6 +86,10 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
       <div class="town-counts" id="townCounts"></div>
       <div class="town-tools nodrag">
         <button class="town-btn town-wait-btn hidden" id="townWaitBtn" type="button">Ждут меня</button>
+        <div class="town-hid-wrap hidden" id="townHidWrap">
+          <button class="town-btn" id="townHidBtn" type="button"></button>
+          <div class="town-hid-pop hidden" id="townHidPop"></div>
+        </div>
         <button class="town-btn town-hq-btn" id="townHqBtn" type="button">Главный офис</button>
         <div class="town-seg" role="group" aria-label="Какие мастерские показать">
           <button type="button" data-tf="all" class="on">Все</button>
@@ -104,6 +110,9 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
   const stage = root.querySelector<HTMLElement>('#townStage')!
   const countsEl = root.querySelector<HTMLElement>('#townCounts')!
   const waitBtn = root.querySelector<HTMLButtonElement>('#townWaitBtn')!
+  const hidWrap = root.querySelector<HTMLElement>('#townHidWrap')!
+  const hidBtn = root.querySelector<HTMLButtonElement>('#townHidBtn')!
+  const hidPop = root.querySelector<HTMLElement>('#townHidPop')!
   const hqBtn = root.querySelector<HTMLButtonElement>('#townHqBtn')!
   const fitBtn = root.querySelector<HTMLButtonElement>('#townFit')!
   const cardEl = root.querySelector<HTMLElement>('#townCard')!
@@ -139,8 +148,9 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
 
   const mapRooms = (list: TownSummary[]): TownRoom[] => {
     const me = deps.nick()
+    const hidden = new Set(deps.hiddenIds())
     return list
-      .filter((r) => !r.archived && !r.dm)
+      .filter((r) => !r.archived && !r.dm && !hidden.has(r.id))
       .map((r) => {
         const host = r.shared?.role === 'guest' ? r.shared.host : undefined
         const agents: TownAgent[] = (r.members || [])
@@ -184,6 +194,17 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
     countsEl.innerHTML = `<span><i class="town-dot work"></i>${w} работают</span>${q ? `<span><i class="town-dot wait"></i>${q} ждёт тебя</span>` : ''}<span><i class="town-dot"></i>${f} свободны</span>`
     waitBtn.classList.toggle('hidden', q === 0)
     if (q > 0) waitBtn.textContent = q > 1 ? `Ждут меня (${q})` : 'Ждут меня'
+    const hidden = new Set(deps.hiddenIds())
+    const hiddenRooms = rawSummaries.filter((r) => !r.archived && !r.dm && hidden.has(r.id))
+    hidWrap.classList.toggle('hidden', hiddenRooms.length === 0)
+    if (hiddenRooms.length) {
+      hidBtn.textContent = `Скрыто: ${hiddenRooms.length}`
+      hidPop.innerHTML = hiddenRooms
+        .map((r) => `<button type="button" data-unhide="${esc(r.id)}"><span>${esc(r.title)}</span><small>показать</small></button>`)
+        .join('')
+    } else {
+      hidPop.classList.add('hidden')
+    }
   }
 
   function renderCard(id: string | null) {
@@ -201,8 +222,8 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
         ? `<div class="town-c-plan"><div class="town-c-bar"><i style="width:${Math.min(100, (r.plan.done / r.plan.total) * 100)}%"></i></div><span>план ${r.plan.done} из ${r.plan.total}</span></div>`
         : ''
     const titleHtml = editingRename
-      ? `<form class="town-ren-form" id="townRenForm"><input class="town-ren-in" id="townRenIn" value="${esc(r.title)}" maxlength="80" autocomplete="off"><button type="submit" class="town-ren-ok" title="Сохранить">✓</button></form>`
-      : `<div class="town-c-title"><h2 title="Двойной клик — переименовать">${esc(r.title)}</h2><button type="button" class="town-ren-btn" data-act="rename" title="Переименовать мастерскую" aria-label="Переименовать">✎</button></div>`
+      ? `<form class="town-ren-form" id="townRenForm"><input class="town-ren-in" id="townRenIn" value="${esc(r.title)}" maxlength="80" autocomplete="off"><button type="submit" class="town-btn pri">Ок</button></form>`
+      : `<div class="town-c-title"><h2 title="Двойной клик — переименовать">${esc(r.title)}</h2><button type="button" class="town-ren-btn" data-act="rename" title="Переименовать">Переим.</button></div>`
     cardEl.innerHTML = `<div class="town-c-h">${titleHtml}${r.host ? `<span class="town-c-host">мастерская ${esc(r.host)}</span>` : ''}</div>
       ${planHtml}
       <ul class="town-c-list">${r.agents
@@ -214,7 +235,8 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
       <div class="town-c-act">
         <button type="button" class="town-btn pri" data-act="open">Открыть чат</button>
         <button type="button" class="town-btn" data-act="pause">${canPause ? 'Пауза' : 'Продолжить'}</button>
-      </div>`
+      </div>
+      <button type="button" class="town-hide-link" data-act="hide">Скрыть в городе</button>`
     cardEl.classList.add('on')
     if (editingRename) {
       const inp = cardEl.querySelector<HTMLInputElement>('#townRenIn')
@@ -295,13 +317,10 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
           <h2>${esc(a.name)}</h2>
           <div class="town-a-meta">${esc(a.model)}${a.owner ? ` · ${esc(a.owner)}` : ''}</div>
         </div>
-        <span class="town-a-pill ${stCls}"><i class="town-dot ${stCls}"></i>${STATUS_RU[a.status]}</span>
+        <span class="town-a-st ${stCls}"><i class="town-dot ${stCls}"></i>${STATUS_RU[a.status]}</span>
       </div>
-      <div class="town-a-now">
-        <div class="town-a-sec">Сейчас делает</div>
-        <div class="town-a-doing">${esc(a.doing || 'свободен')}</div>
-        ${a.live ? `<div class="town-a-live">${esc(a.live)}</div>` : ''}
-      </div>
+      <div class="town-a-doing">${esc(a.doing || 'свободен')}</div>
+      ${a.live ? `<div class="town-a-live">${esc(a.live)}</div>` : ''}
       <div class="town-c-plan town-a-ctx">
         <div class="town-c-bar"><i style="width:${ctxPct}%"></i></div>
         <span>контекст ${ctxUsed}/${ctxMax}k</span>
@@ -309,7 +328,7 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
       ${pendingHtml}
       ${stepsHtml}
       <form class="town-a-form" id="townAgentForm">
-        <input class="town-hq-in grow" name="text" placeholder="Спросить или дать указание ${esc(a.name)}…" required>
+        <input class="town-hq-in grow" name="text" placeholder="Написать ${esc(a.name)}…" required>
         <button type="submit" class="town-btn pri">Сказать</button>
       </form>
       <div class="town-a-acts">
@@ -407,6 +426,11 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
       renderCard(selectedId)
     } else if (act.dataset.act === 'open') {
       deps.onOpenRoom(selectedId)
+    } else if (act.dataset.act === 'hide') {
+      const id = selectedId
+      renderCard(null)
+      deps.onToggleHide(id)
+      deps.onToast('Скрыто в городе')
     } else if (act.dataset.act === 'pause') {
       const r = allRooms.find((x) => x.id === selectedId)
       if (r) {
@@ -526,6 +550,15 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
   cardEl.addEventListener('keydown', onCardKey)
   agentCardEl.addEventListener('click', onAgentCardClick)
   agentCardEl.addEventListener('submit', onAgentCardSubmit)
+  const onHidBtnClick = () => hidPop.classList.toggle('hidden')
+  const onHidPopClick = (e: MouseEvent) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-unhide]')
+    if (!b) return
+    deps.onToggleHide(b.dataset.unhide!)
+    hidPop.classList.add('hidden')
+  }
+  hidBtn.addEventListener('click', onHidBtnClick)
+  hidPop.addEventListener('click', onHidPopClick)
   waitBtn.addEventListener('click', onWaitClick)
   hqBtn.addEventListener('click', onHqClick)
   fitBtn.addEventListener('click', onFitClick)
@@ -580,6 +613,8 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
       cardEl.removeEventListener('keydown', onCardKey)
       agentCardEl.removeEventListener('click', onAgentCardClick)
       agentCardEl.removeEventListener('submit', onAgentCardSubmit)
+      hidBtn.removeEventListener('click', onHidBtnClick)
+      hidPop.removeEventListener('click', onHidPopClick)
       waitBtn.removeEventListener('click', onWaitClick)
       hqBtn.removeEventListener('click', onHqClick)
       fitBtn.removeEventListener('click', onFitClick)

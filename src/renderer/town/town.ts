@@ -370,6 +370,7 @@ interface HouseRig {
   r: TownRoom
   g: THREE.Group
   w: number
+  topY: number
   base: THREE.Vector3
   winMats: THREE.MeshStandardMaterial[]
   shopMat: THREE.MeshStandardMaterial
@@ -501,121 +502,160 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
     })
   }
 
-  /* --- постройка одной мастерской --- */
+  /* --- постройка одной современной мастерской (растёт в ширину и вверх от числа агентов) --- */
   function buildHouse(r: TownRoom, x: number, z: number, y0: number, w: number, k: number): HouseRig {
     const g = new THREE.Group()
     g.position.set(x, y0, z)
     const D = 4.2
     const H1 = 3.0
-    const H2 = 2.0
+    const floorH = 1.85
+    const agCount = r.agents.length
+    const upperFloors = Math.max(1, Math.min(4, agCount - 1))
+    const upperH = upperFloors * floorH
+    const topY = H1 + upperH
     const wall = plasters[k % plasters.length]
-    // пол мастерской и задняя/боковые стены первого этажа
+    const trim = mat.frame
+
+    // первый этаж: открытая панорамная студия
     const fl = new THREE.Mesh(new THREE.BoxGeometry(w, 0.18, D), mat.floor)
     fl.position.y = 0.09
     fl.receiveShadow = true
     g.add(fl)
     const back = new THREE.Mesh(new THREE.BoxGeometry(w, H1, 0.22), wall)
     back.position.set(0, H1 / 2, -D / 2 + 0.11)
-    const sideL = new THREE.Mesh(new THREE.BoxGeometry(0.22, H1, D), wall)
-    sideL.position.set(-w / 2 + 0.11, H1 / 2, 0)
+    const sideL = new THREE.Mesh(new THREE.BoxGeometry(0.24, H1, D), wall)
+    sideL.position.set(-w / 2 + 0.12, H1 / 2, 0)
     const sideR = sideL.clone()
-    sideR.position.x = w / 2 - 0.11
+    sideR.position.x = w / 2 - 0.12
     g.add(back, sideL, sideR)
-    // второй этаж — сплошной объём с окнами
-    const up = new THREE.Mesh(new THREE.BoxGeometry(w + 0.1, H2, D + 0.1), wall)
-    up.position.set(0, H1 + H2 / 2, 0)
-    g.add(up)
-    // карниз между этажами
-    const cornice = new THREE.Mesh(new THREE.BoxGeometry(w + 0.3, 0.14, D + 0.3), mat.roofEdge)
-    cornice.position.y = H1 + 0.02
-    g.add(cornice)
-    // двускатная крыша со свесами
-    const roofH = 1.5
-    const shape = new THREE.Shape()
-    shape.moveTo(-D / 2 - 0.35, 0)
-    shape.lineTo(D / 2 + 0.35, 0)
-    shape.lineTo(0, roofH)
-    shape.closePath()
-    const roofGeo = new THREE.ExtrudeGeometry(shape, { depth: w + 0.5, bevelEnabled: false })
-    roofGeo.translate(0, 0, -(w + 0.5) / 2)
-    const roof = new THREE.Mesh(roofGeo, mat.roof)
-    roof.rotation.y = Math.PI / 2
-    roof.position.y = H1 + H2
-    g.add(roof)
-    const chim = new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.2, 0.42), wall)
-    chim.position.set(w * 0.28, H1 + H2 + 1.0, -0.6)
-    g.add(chim)
-    // окна второго этажа: рама + стекло со свечением
+
+    // консольный козырёк над витриной с деревянной подшивкой
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(w + 0.26, 0.16, D + 0.65), mat.roofEdge)
+    canopy.position.set(0, H1 + 0.04, 0.24)
+    const soffit = new THREE.Mesh(new THREE.BoxGeometry(w + 0.06, 0.04, 0.56), mat.wood)
+    soffit.position.set(0, H1 - 0.05, D / 2 + 0.24)
+    g.add(canopy, soffit)
+
+    // верхние этажи: современная архитектура с межэтажными поясами, панорамными окнами и террасой наверху
     const winMats: THREE.MeshStandardMaterial[] = []
-    const n = Math.max(2, Math.round(w / 1.5))
-    for (let i = 0; i < n; i++) {
-      const wm = new THREE.MeshStandardMaterial({ color: '#15161a', emissive: P.amber, emissiveIntensity: 0, roughness: 0.3 })
-      winMats.push(wm)
-      const wx = -w / 2 + (w / n) * (i + 0.5)
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.82, 1.1, 0.08), mat.frame)
-      frame.position.set(wx, H1 + H2 * 0.52, D / 2 + 0.07)
-      const pane = new THREE.Mesh(new THREE.PlaneGeometry(0.66, 0.94), wm)
-      pane.position.set(wx, H1 + H2 * 0.52, D / 2 + 0.115)
-      const sill = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.06, 0.18), mat.roofEdge)
-      sill.position.set(wx, H1 + H2 * 0.52 - 0.58, D / 2 + 0.12)
-      g.add(frame, pane, sill)
+    for (let f = 0; f < upperFloors; f++) {
+      const isPenthouse = upperFloors >= 3 && f === upperFloors - 1
+      const fw = isPenthouse ? w * 0.78 : w + 0.06
+      const fd = isPenthouse ? D * 0.8 : D + 0.06
+      const fz = isPenthouse ? -0.35 : 0
+      const fx = isPenthouse ? -w * 0.06 : 0
+      const fy = H1 + f * floorH
+
+      const box = new THREE.Mesh(new THREE.BoxGeometry(fw, floorH, fd), wall)
+      box.position.set(fx, fy + floorH / 2, fz)
+      g.add(box)
+
+      // межэтажное перекрытие / парапет
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(fw + 0.22, 0.12, fd + 0.24), mat.roofEdge)
+      slab.position.set(fx, fy + floorH + 0.02, fz + 0.04)
+      g.add(slab)
+
+      // терраса перед верхним отступным этажом
+      if (isPenthouse) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(w - 0.1, 0.34, 0.05), mat.glass)
+        rail.position.set(0, fy + 0.22, D / 2 + 0.02)
+        const railTop = new THREE.Mesh(new THREE.BoxGeometry(w - 0.06, 0.04, 0.07), trim)
+        railTop.position.set(0, fy + 0.4, D / 2 + 0.02)
+        const planter = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.28, 0.34), mat.stone)
+        planter.position.set(w / 2 - 0.85, fy + 0.18, D / 2 - 0.28)
+        const bush = new THREE.Mesh(new RoundedBoxGeometry(0.95, 0.28, 0.26, 2, 0.1), mat.leaf2)
+        bush.position.set(w / 2 - 0.85, fy + 0.4, D / 2 - 0.28)
+        g.add(rail, railTop, planter, bush)
+      }
+
+      // вертикальные деревянные ламели на боковом акценте фасада
+      if (!isPenthouse && w >= 5.2) {
+        const slatSide = k % 2 === 0 ? 1 : -1
+        for (let si = 0; si < 3; si++) {
+          const slat = new THREE.Mesh(new THREE.BoxGeometry(0.06, floorH - 0.14, 0.12), mat.wood)
+          slat.position.set(slatSide * (fw / 2 - 0.22 - si * 0.16), fy + floorH / 2, fd / 2 + 0.06)
+          g.add(slat)
+        }
+      }
+
+      // широкие современные панорамные окна (ленточное остекление с тонкими переплётами)
+      const panes = Math.max(2, Math.round(fw / 1.45))
+      const marginX = !isPenthouse && w >= 5.2 ? 0.55 : 0.36
+      const spanW = fw - marginX * 2
+      const winW = Math.max(0.65, spanW / panes - 0.16)
+      for (let i = 0; i < panes; i++) {
+        const wm = new THREE.MeshStandardMaterial({ color: '#14161b', emissive: P.amber, emissiveIntensity: 0, roughness: 0.25 })
+        winMats.push(wm)
+        const wx = fx - spanW / 2 + (spanW / panes) * (i + 0.5)
+        const wz = fz + fd / 2
+        const frame = new THREE.Mesh(new THREE.BoxGeometry(winW + 0.1, floorH - 0.34, 0.08), trim)
+        frame.position.set(wx, fy + floorH * 0.52, wz + 0.04)
+        const pane = new THREE.Mesh(new THREE.PlaneGeometry(winW, floorH - 0.46), wm)
+        pane.position.set(wx, fy + floorH * 0.52, wz + 0.085)
+        g.add(frame, pane)
+      }
     }
-    // витрина первого этажа: перекладина и стекло (стойки ставятся в placeAgents, чтобы не закрывать маскотов)
-    const transom = new THREE.Mesh(new THREE.BoxGeometry(w, 0.12, 0.12), mat.frame)
-    transom.position.set(0, H1 - 0.16, D / 2 - 0.05)
+
+    // плоская архитектурная кровля с парапетом и световым фонарём
+    const roofW = upperFloors >= 3 ? w * 0.78 : w + 0.06
+    const roofD = upperFloors >= 3 ? D * 0.8 : D + 0.06
+    const roofX = upperFloors >= 3 ? -w * 0.06 : 0
+    const roofZ = upperFloors >= 3 ? -0.35 : 0
+    const parapet = new THREE.Mesh(new THREE.BoxGeometry(roofW + 0.14, 0.24, roofD + 0.14), mat.roof)
+    parapet.position.set(roofX, topY + 0.14, roofZ)
+    const skylight = new THREE.Mesh(new THREE.BoxGeometry(Math.min(roofW * 0.42, 2.1), 0.22, 1.0), mat.roofEdge)
+    skylight.position.set(roofX + roofW * 0.14, topY + 0.34, roofZ - 0.3)
+    g.add(parapet, skylight)
+
+    // витрина первого этажа: перекладина и стекло
+    const transom = new THREE.Mesh(new THREE.BoxGeometry(w, 0.1, 0.1), trim)
+    transom.position.set(0, H1 - 0.14, D / 2 - 0.05)
     g.add(transom)
-    const glass = new THREE.Mesh(new THREE.PlaneGeometry(w - 0.3, H1 - 0.3), mat.glass)
+    const glass = new THREE.Mesh(new THREE.PlaneGeometry(w - 0.3, H1 - 0.26), mat.glass)
     glass.position.set(0, H1 / 2, D / 2 - 0.06)
     g.add(glass)
-    // вывеска мастерской: название чата на эмалевой табличке
+    // вывеска мастерской на фризе козырька
     const st = signTex(r.title, r.color)
     disposables.push(st)
-    const signMat = new THREE.MeshStandardMaterial({ map: st, roughness: 0.5 })
-    const sign = new THREE.Mesh(new THREE.BoxGeometry(Math.min(w - 0.6, 3.4), 0.5, 0.08), [mat.frame, mat.frame, mat.frame, mat.frame, signMat, mat.frame])
-    sign.position.set(0, H1 + H2 * 0.08, D / 2 + 0.2)
+    const signMat = new THREE.MeshStandardMaterial({ map: st, roughness: 0.45 })
+    const sign = new THREE.Mesh(new THREE.BoxGeometry(Math.min(w - 0.5, 3.6), 0.48, 0.08), [trim, trim, trim, trim, signMat, trim])
+    sign.position.set(0, H1 + 0.18, D / 2 + 0.58)
     g.add(sign)
-    // маленький латунный фонарь над дверью: загорается, когда работа сдана (phase === 'done')
-    const lanternMat = new THREE.MeshStandardMaterial({ color: '#3b3327', emissive: P.amber, emissiveIntensity: r.phase === 'done' ? 1.5 : 0.04, roughness: 0.35 })
-    const lanternGroup = new THREE.Group()
-    const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.22), mat.brass)
-    bracket.position.set(0, 0.08, 0.08)
-    const lCap = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.09, 6), mat.brass)
-    lCap.position.set(0, 0.06, 0.17)
-    const lBulb = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.055, 0.16, 8), lanternMat)
-    lBulb.position.set(0, -0.05, 0.17)
-    const lBase = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.04, 0.04, 8), mat.brass)
-    lBase.position.set(0, -0.14, 0.17)
-    lanternGroup.add(bracket, lCap, lBulb, lBase)
-    lanternGroup.position.set(w / 2 - 0.85, H1 - 0.32, D / 2 + 0.04)
-    g.add(lanternGroup)
+    // минималистичный латунный светильник у входа (загорается, когда phase === 'done')
+    const lanternMat = new THREE.MeshStandardMaterial({ color: '#3b3327', emissive: P.amber, emissiveIntensity: r.phase === 'done' ? 1.5 : 0.04, roughness: 0.3 })
+    const sconce = new THREE.Group()
+    const sBack = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.34, 0.06), mat.brass)
+    const sLens = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.22, 0.08), lanternMat)
+    sLens.position.z = 0.05
+    sconce.add(sBack, sLens)
+    sconce.position.set(w / 2 - 0.48, H1 - 0.42, D / 2 + 0.06)
+    g.add(sconce)
     // внутренний тёплый свет витрины
     const shopMat = new THREE.MeshStandardMaterial({ color: '#d8c7aa', emissive: P.amber, emissiveIntensity: 0, roughness: 0.9 })
     const backLit = new THREE.Mesh(new THREE.PlaneGeometry(w - 0.5, H1 - 0.4), shopMat)
     backLit.position.set(0, H1 / 2, -D / 2 + 0.23)
     g.add(backLit)
-    // скамейка у витрины
+    // минималистичная скамейка у витрины
     const bench = new THREE.Group()
-    const seatB = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.08, 0.42), mat.wood)
+    const seatB = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.08, 0.44), mat.wood)
     seatB.position.y = 0.42
-    const backB = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.36, 0.06), mat.wood)
-    backB.position.set(0, 0.64, -0.18)
-    bench.add(seatB, backB)
-    for (const bx of [-0.78, 0.78]) {
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.42, 0.36), mat.frame)
+    bench.add(seatB)
+    for (const bx of [-0.76, 0.76]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.42, 0.38), trim)
       leg.position.set(bx, 0.21, 0)
       bench.add(leg)
     }
     bench.position.set(-w / 2 + 1.3, 0.16, D / 2 + 0.95)
     g.add(bench)
-    // порог и ступенька
-    const step = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.12, 0.5), mat.stone)
-    step.position.set(w / 2 - 0.9, 0.06, D / 2 + 0.25)
+    // порог
+    const step = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.1, 0.52), mat.stone)
+    step.position.set(w / 2 - 0.9, 0.05, D / 2 + 0.25)
     g.add(step)
     g.traverse((o) => ((o as THREE.Mesh).isMesh && ((o.castShadow = true), (o.receiveShadow = true))))
     glass.castShadow = false
     // невидимый объём для наведения и клика по дому
-    const pick = new THREE.Mesh(new THREE.BoxGeometry(w, H1 + H2 + roofH, D), new THREE.MeshBasicMaterial({ visible: false }))
-    pick.position.y = (H1 + H2 + roofH) / 2
+    const pick = new THREE.Mesh(new THREE.BoxGeometry(w, topY + 0.5, D), new THREE.MeshBasicMaterial({ visible: false }))
+    pick.position.y = (topY + 0.5) / 2
     pick.userData = { room: r.id }
     g.add(pick)
     pickables.push(pick)
@@ -628,7 +668,7 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
     label.addEventListener('dblclick', () => ev.onOpenRoom?.(r.id))
     overlay.append(label)
     const rig: HouseRig = {
-      r, g, w, base: new THREE.Vector3(x, y0, z),
+      r, g, w, topY, base: new THREE.Vector3(x, y0, z),
       winMats, shopMat, lanternMat, signMat, signTitle: r.title,
       agents: new Map(), agentNodes: [], mullions: [],
       label, heat: -1, doneAt: r.phase === 'done' ? -10 : -1, pick
@@ -803,86 +843,86 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
     }
   }
 
-  /* --- Главный офис (штаб артели): здание в начале улицы для задач и переписки --- */
+  /* --- Главный офис (штаб артели): современное 4-этажное здание со стеклянным павильоном на крыше --- */
   let hqGroup: THREE.Group | null = null
   let hqLabel: HTMLButtonElement | null = null
+  const HQ_TOP = 9.4
   function buildHQ() {
     if (hqLabel) hqLabel.remove()
     const g = new THREE.Group()
-    const w = 5.4
+    const w = 5.8
     const D = 4.6
     const H1 = 3.2
-    const H2 = 2.4
-    g.position.set(-5.6, 0, 0.4)
-    const wall = new THREE.MeshStandardMaterial({ map: plasterTex('#8e9299'), roughness: 0.9 })
-    // цоколь и два этажа
-    const base = new THREE.Mesh(new THREE.BoxGeometry(w + 0.3, 0.3, D + 0.3), mat.stone)
-    base.position.y = 0.15
-    const body = new THREE.Mesh(new THREE.BoxGeometry(w, H1 + H2, D), wall)
-    body.position.y = (H1 + H2) / 2
-    const cornice = new THREE.Mesh(new THREE.BoxGeometry(w + 0.36, 0.18, D + 0.36), mat.roofEdge)
-    cornice.position.y = H1 + 0.05
-    const topCornice = new THREE.Mesh(new THREE.BoxGeometry(w + 0.36, 0.16, D + 0.36), mat.roofEdge)
-    topCornice.position.y = H1 + H2
-    g.add(base, body, cornice, topCornice)
-    // двускатная крыша + латунная башенка-фонарь на коньке
-    const roofH = 1.75
-    const shape = new THREE.Shape()
-    shape.moveTo(-D / 2 - 0.38, 0)
-    shape.lineTo(D / 2 + 0.38, 0)
-    shape.lineTo(0, roofH)
-    shape.closePath()
-    const roofGeo = new THREE.ExtrudeGeometry(shape, { depth: w + 0.56, bevelEnabled: false })
-    roofGeo.translate(0, 0, -(w + 0.56) / 2)
-    const roof = new THREE.Mesh(roofGeo, mat.roof)
-    roof.rotation.y = Math.PI / 2
-    roof.position.y = H1 + H2
-    g.add(roof)
-    const cupolaBase = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.65, 0.95), mat.roofEdge)
-    cupolaBase.position.y = H1 + H2 + roofH + 0.12
-    const cupolaGlow = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.42, 8), new THREE.MeshStandardMaterial({ color: '#2b241a', emissive: P.amber, emissiveIntensity: 1.35 }))
-    cupolaGlow.position.y = H1 + H2 + roofH + 0.62
-    const cupolaCap = new THREE.Mesh(new THREE.ConeGeometry(0.58, 0.48, 8), mat.brass)
-    cupolaCap.position.y = H1 + H2 + roofH + 1.02
-    g.add(cupolaBase, cupolaGlow, cupolaCap)
-    // тёплые окна на двух этажах
-    const hqWinMat = new THREE.MeshStandardMaterial({ color: '#1a1816', emissive: P.amber, emissiveIntensity: 1.05, roughness: 0.3 })
-    for (const wx of [-1.75, -0.6, 0.6, 1.75]) {
-      const f2 = new THREE.Mesh(new THREE.BoxGeometry(0.76, 1.25, 0.09), mat.frame)
-      f2.position.set(wx, H1 + H2 * 0.52, D / 2 + 0.05)
-      const p2 = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 1.08), hqWinMat)
-      p2.position.set(wx, H1 + H2 * 0.52, D / 2 + 0.1)
-      g.add(f2, p2)
+    const floorH = 1.85
+    const floors = 3
+    g.position.set(-5.8, 0, 0.4)
+    const wall = new THREE.MeshStandardMaterial({ map: plasterTex('#838891'), roughness: 0.88 })
+    const hqWinMat = new THREE.MeshStandardMaterial({ color: '#18181c', emissive: P.amber, emissiveIntensity: 1.0, roughness: 0.25 })
+
+    // подиум и первый этаж с панорамным вестибюлем
+    const base = new THREE.Mesh(new THREE.BoxGeometry(w + 0.35, 0.24, D + 0.35), mat.stone)
+    base.position.y = 0.12
+    const lobby = new THREE.Mesh(new THREE.BoxGeometry(w, H1, D), wall)
+    lobby.position.y = H1 / 2
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(w + 0.5, 0.18, D + 0.9), mat.roofEdge)
+    canopy.position.set(0, H1 + 0.06, 0.35)
+    g.add(base, lobby, canopy)
+
+    // верхние 3 этажа с горизонтальными поясами и ленточными окнами
+    for (let f = 0; f < floors; f++) {
+      const fy = H1 + f * floorH
+      const b = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, floorH, D + 0.08), wall)
+      b.position.y = fy + floorH / 2
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(w + 0.32, 0.13, D + 0.32), mat.roofEdge)
+      slab.position.set(0, fy + floorH + 0.02, 0.06)
+      g.add(b, slab)
+      for (const wx of [-1.95, -0.65, 0.65, 1.95]) {
+        const fr = new THREE.Mesh(new THREE.BoxGeometry(1.12, floorH - 0.36, 0.08), mat.frame)
+        fr.position.set(wx, fy + floorH * 0.52, D / 2 + 0.08)
+        const pn = new THREE.Mesh(new THREE.PlaneGeometry(1.0, floorH - 0.48), hqWinMat)
+        pn.position.set(wx, fy + floorH * 0.52, D / 2 + 0.125)
+        g.add(fr, pn)
+      }
     }
-    for (const wx of [-1.75, 1.75]) {
-      const f1 = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.5, 0.09), mat.frame)
-      f1.position.set(wx, 1.45, D / 2 + 0.05)
-      const p1 = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 1.32), hqWinMat)
-      p1.position.set(wx, 1.45, D / 2 + 0.1)
+
+    // павильон на плоской крыше с тёплым светом и латунным карнизом
+    const roofY = H1 + floors * floorH
+    const pav = new THREE.Mesh(new THREE.BoxGeometry(w * 0.62, 1.15, D * 0.62), mat.frame)
+    pav.position.set(0, roofY + 0.6, -0.2)
+    const pavGlass = new THREE.Mesh(new THREE.PlaneGeometry(w * 0.54, 0.8), hqWinMat)
+    pavGlass.position.set(0, roofY + 0.6, -0.2 + (D * 0.62) / 2 + 0.02)
+    const pavCap = new THREE.Mesh(new THREE.BoxGeometry(w * 0.68, 0.1, D * 0.68), mat.brass)
+    pavCap.position.set(0, roofY + 1.22, -0.2)
+    g.add(pav, pavGlass, pavCap)
+
+    // витрины и вход первого этажа с латунными колоннами
+    for (const wx of [-1.85, 1.85]) {
+      const f1 = new THREE.Mesh(new THREE.BoxGeometry(1.25, 1.9, 0.09), mat.frame)
+      f1.position.set(wx, 1.45, D / 2 + 0.04)
+      const p1 = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.75), hqWinMat)
+      p1.position.set(wx, 1.45, D / 2 + 0.09)
       g.add(f1, p1)
     }
-    // входной портик с латунными колоннами и дверью
-    const door = new THREE.Mesh(new THREE.BoxGeometry(1.15, 2.1, 0.12), mat.woodDark)
-    door.position.set(0, 1.15, D / 2 + 0.04)
-    const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.12, 0.72), mat.brass)
-    canopy.position.set(0, 2.38, D / 2 + 0.35)
-    for (const px of [-0.78, 0.78]) {
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 2.25, 10), mat.brass)
-      col.position.set(px, 1.2, D / 2 + 0.58)
+    const door = new THREE.Mesh(new THREE.BoxGeometry(1.25, 2.35, 0.1), mat.frame)
+    door.position.set(0, 1.3, D / 2 + 0.04)
+    const doorGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 2.15), hqWinMat)
+    doorGlass.position.set(0, 1.3, D / 2 + 0.095)
+    for (const px of [-0.88, 0.88]) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.11, H1 - 0.1, 0.11), mat.brass)
+      col.position.set(px, H1 / 2, D / 2 + 0.68)
       g.add(col)
     }
-    const step = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.16, 0.7), mat.stone)
-    step.position.set(0, 0.08, D / 2 + 0.35)
-    g.add(door, canopy, step)
-    // вывеска «Главный офис»
-    const hqSignT = signTex('Главный офис', '#25272d')
+    g.add(door, doorGlass)
+
+    // вывеска «Главный офис» на козырьке
+    const hqSignT = signTex('Главный офис', '#23262c')
     disposables.push(hqSignT)
-    const hqSign = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.54, 0.09), [mat.brass, mat.brass, mat.brass, mat.brass, new THREE.MeshStandardMaterial({ map: hqSignT, roughness: 0.45 }), mat.brass])
-    hqSign.position.set(0, H1 + 0.14, D / 2 + 0.22)
+    const hqSign = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.52, 0.08), [mat.brass, mat.brass, mat.brass, mat.brass, new THREE.MeshStandardMaterial({ map: hqSignT, roughness: 0.4 }), mat.brass])
+    hqSign.position.set(0, H1 + 0.24, D / 2 + 0.8)
     g.add(hqSign)
     g.traverse((o) => ((o as THREE.Mesh).isMesh && ((o.castShadow = true), (o.receiveShadow = true))))
-    const pick = new THREE.Mesh(new THREE.BoxGeometry(w, H1 + H2 + roofH + 1, D), new THREE.MeshBasicMaterial({ visible: false }))
-    pick.position.y = (H1 + H2 + roofH + 1) / 2
+    const pick = new THREE.Mesh(new THREE.BoxGeometry(w, HQ_TOP + 0.8, D), new THREE.MeshBasicMaterial({ visible: false }))
+    pick.position.y = (HQ_TOP + 0.8) / 2
     pick.userData = { hq: true }
     g.add(pick)
     pickables.push(pick)
@@ -892,9 +932,9 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
     hqLabel = document.createElement('button')
     hqLabel.className = 'town-plate town-plate-hq'
     hqLabel.type = 'button'
-    hqLabel.innerHTML = `<span class="town-plate-t">Главный офис</span><span class="town-plate-s work">задачи и связь</span>`
+    hqLabel.innerHTML = `<span class="town-plate-t">Главный офис</span>`
     hqLabel.addEventListener('click', () => {
-      flyTo(g.position.clone().add(new THREE.Vector3(0, 2.2, 1.6)), 23, false)
+      flyTo(g.position.clone().add(new THREE.Vector3(0, 3.0, 1.6)), 26, false)
       ev.onHQ?.()
     })
     overlay.append(hqLabel)
@@ -1041,7 +1081,7 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
     let bx = 3.2
     const width = (r: TownRoom) => {
       const frontCount = Math.max(1, r.agents.filter((a) => !a.lead).length)
-      return Math.max(4.6, Math.min(8.2, 2.4 + frontCount * 1.55))
+      return Math.max(4.6, Math.min(9.0, 2.4 + frontCount * 1.65))
     }
     mine.forEach((r, i) => {
       const w = width(r)
@@ -1399,7 +1439,7 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
     const seenLive = new Set<string>()
     if (hqGroup && hqLabel) {
       const hqDist = camera.position.distanceTo(hqGroup.position)
-      v.copy(hqGroup.position).add(new THREE.Vector3(0, 7.6, 0.9)).project(camera)
+      v.copy(hqGroup.position).add(new THREE.Vector3(0, HQ_TOP + 1.0, 0.9)).project(camera)
       const hqVis = v.z < 1 && hqDist >= 26
       hqLabel.style.opacity = hqVis ? '1' : '0'
       hqLabel.style.pointerEvents = hqVis ? 'auto' : 'none'
@@ -1407,7 +1447,7 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
     }
     for (const h of houses.values()) {
       const dist = camera.position.distanceTo(h.g.position)
-      v.copy(h.g.position).add(new THREE.Vector3(0, 6.1, 0.9)).project(camera)
+      v.copy(h.g.position).add(new THREE.Vector3(0, h.topY + 1.0, 0.9)).project(camera)
       // при сильном приближении (< 30) или у выбранной мастерской прячем табличку на крыше
       const hidePlate = selected === h.r.id || dist < 30
       const vis = v.z < 1 && !hidePlate
