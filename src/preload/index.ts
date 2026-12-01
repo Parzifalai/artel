@@ -63,5 +63,7 @@ contextBridge.exposeInMainWorld('artel', {
   freshAll: (id: string) => call('freshAll', id),
   onLimits: (cb: (l: unknown) => void) => ipcRenderer.on('limits', (_e, l) => cb(l)),
   onRoom: (cb: (r: unknown) => void) => ipcRenderer.on('room', (_e, r) => cb(r)),
-  onRooms: (cb: (r: unknown) => void) => ipcRenderer.on('rooms', (_e, r) => cb(r))
+  onRooms: (cb: (r: unknown) => void) => ipcRenderer.on('rooms', (_e, r) => cb(r)),
+  hq: () => call('hq'),
+  hqSave: (data: unknown) => call('hqSave', data)
 })

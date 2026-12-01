@@ -1,6 +1,7 @@
-// Интерфейс вкладки «Город»: шапка, фильтры, карточка мастерской, лента событий и связка с 3D-сценой.
-import type { Agent, Room } from '../../shared/types'
+// Интерфейс вкладки «Город»: шапка, фильтры, карточка мастерской (с переименованием), карточка агента, Главный офис и лента событий.
+import type { Agent, RawLine, Room } from '../../shared/types'
 import { createTown, type Harness, type Status, type TownAgent, type TownInstance, type TownRoom } from './town'
+import { mountHQ, type HqController, type HqData } from './hq'
 
 export type TownSummary = Pick<Room, 'id' | 'title' | 'cwd' | 'dm' | 'updated' | 'phase' | 'paused' | 'members' | 'agents' | 'shared' | 'group' | 'archived'> & {
   plan?: { done: number; total: number }
@@ -11,9 +12,21 @@ export interface TownViewDeps {
   agentName: (a: Agent) => string
   modelLabel: (a: Agent) => string
   agentColor: (a: Agent) => string
-  onAgent: (roomId: string, agentId: string) => void
+  onOpenDrawer: (roomId: string, agentId: string) => void
   onOpenRoom: (roomId: string) => void
+  onOpenDM: (roomId: string, agentId: string) => void
+  onOpenFriends: () => void
   onTogglePause: (roomId: string, paused: boolean) => void
+  onStopAgent: (roomId: string, agentId: string) => void
+  onRenameRoom: (roomId: string, title: string) => Promise<unknown>
+  onSendToRoom: (roomId: string, text: string, interrupt?: boolean) => Promise<unknown>
+  onLoadRaw: (roomId: string, agentId: string) => Promise<RawLine[]>
+  onLoadRoom: (roomId: string) => Promise<Room | null>
+  onPerm: (roomId: string, msgId: string, yes: boolean) => Promise<unknown>
+  onAnswer: (roomId: string, msgId: string, text: string) => Promise<unknown>
+  onLoadHq: () => Promise<HqData>
+  onSaveHq: (data: HqData) => Promise<boolean>
+  onToast: (msg: string) => void
   onNewTask: () => void
   onToggleSide: () => void
 }
@@ -21,6 +34,7 @@ export interface TownViewDeps {
 export interface TownController {
   update(list: TownSummary[]): void
   focus(id: string, instant?: boolean): void
+  openHQ(tab?: 'board' | 'chat'): void
   setFilter(f: 'all' | 'mine' | 'friend'): void
   destroy(): void
 }
@@ -42,6 +56,25 @@ function normStatus(s: string): Status {
   return s === 'work' || s === 'wait' || s === 'stopped' || s === 'error' ? s : 'idle'
 }
 
+const STATUS_RU: Record<Status, string> = {
+  work: 'работает',
+  wait: 'ждёт ответа',
+  error: 'ошибка',
+  stopped: 'остановлен',
+  idle: 'свободен'
+}
+
+function formatRawSteps(lines: RawLine[]): { k: string; text: string }[] {
+  const out: { k: string; text: string }[] = []
+  for (let i = lines.length - 1; i >= 0 && out.length < 6; i--) {
+    const l = lines[i]
+    const t = (l.s || '').replace(/\s+/g, ' ').trim()
+    if (!t || l.k === 'sys') continue
+    out.push({ k: l.k, text: t.length > 95 ? t.slice(0, 94) + '…' : t })
+  }
+  return out.reverse()
+}
+
 export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: TownViewDeps): TownController {
   root.innerHTML = `
     <div class="town-stage" id="townStage" aria-label="Город артели: мастерские команд агентов"></div>
@@ -51,6 +84,7 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
       <div class="town-counts" id="townCounts"></div>
       <div class="town-tools nodrag">
         <button class="town-btn town-wait-btn hidden" id="townWaitBtn" type="button">Ждут меня</button>
+        <button class="town-btn town-hq-btn" id="townHqBtn" type="button">Главный офис</button>
         <div class="town-seg" role="group" aria-label="Какие мастерские показать">
           <button type="button" data-tf="all" class="on">Все</button>
           <button type="button" data-tf="mine">Мои</button>
@@ -60,6 +94,7 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
       </div>
     </header>
     <aside class="town-card" id="townCard" aria-live="polite"></aside>
+    <aside class="town-card town-acard" id="townAgentCard" aria-live="polite"></aside>
     <div class="town-feed" id="townFeed" aria-live="polite"></div>
     <div class="town-empty hidden" id="townEmpty">
       <p>Пока пусто. Начни задачу на главном экране — здесь появится мастерская её команды</p>
@@ -69,21 +104,38 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
   const stage = root.querySelector<HTMLElement>('#townStage')!
   const countsEl = root.querySelector<HTMLElement>('#townCounts')!
   const waitBtn = root.querySelector<HTMLButtonElement>('#townWaitBtn')!
+  const hqBtn = root.querySelector<HTMLButtonElement>('#townHqBtn')!
   const fitBtn = root.querySelector<HTMLButtonElement>('#townFit')!
   const cardEl = root.querySelector<HTMLElement>('#townCard')!
+  const agentCardEl = root.querySelector<HTMLElement>('#townAgentCard')!
   const feedEl = root.querySelector<HTMLElement>('#townFeed')!
   const emptyEl = root.querySelector<HTMLElement>('#townEmpty')!
   const newBtn = root.querySelector<HTMLButtonElement>('#townNewBtn')!
   const sideBtn = root.querySelector<HTMLButtonElement>('.town-side-btn')!
   const filterBtns = [...root.querySelectorAll<HTMLButtonElement>('[data-tf]')]
 
+  let rawSummaries: TownSummary[] = initial
   let allRooms: TownRoom[] = []
   let filter: 'all' | 'mine' | 'friend' = 'all'
   let selectedId: string | null = null
+  let editingRename = false
+  let selectedAgent: { roomId: string; agentId: string } | null = null
+  let agentSteps: { k: string; text: string }[] = []
+  let agentFullRoom: Room | null = null
   let waitIdx = 0
   const prevState = new Map<string, string>()
   const feedItems: { text: string; at: number }[] = []
   let town: TownInstance | null = null
+
+  const hq: HqController = mountHQ(root, {
+    nick: deps.nick,
+    loadHq: deps.onLoadHq,
+    saveHq: deps.onSaveHq,
+    loadRoom: deps.onLoadRoom,
+    sendToRoom: deps.onSendToRoom,
+    openFriends: deps.onOpenFriends,
+    onToast: deps.onToast
+  })
 
   const mapRooms = (list: TownSummary[]): TownRoom[] => {
     const me = deps.nick()
@@ -135,9 +187,10 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
   }
 
   function renderCard(id: string | null) {
+    if (selectedId !== id) editingRename = false
     selectedId = id
     const r = id ? allRooms.find((x) => x.id === id) : null
-    if (!r) {
+    if (!r || selectedAgent) {
       cardEl.classList.remove('on')
       return
     }
@@ -147,7 +200,10 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
       r.plan && r.plan.total
         ? `<div class="town-c-plan"><div class="town-c-bar"><i style="width:${Math.min(100, (r.plan.done / r.plan.total) * 100)}%"></i></div><span>план ${r.plan.done} из ${r.plan.total}</span></div>`
         : ''
-    cardEl.innerHTML = `<div class="town-c-h"><h2>${esc(r.title)}</h2>${r.host ? `<span class="town-c-host">мастерская ${esc(r.host)}</span>` : ''}</div>
+    const titleHtml = editingRename
+      ? `<form class="town-ren-form" id="townRenForm"><input class="town-ren-in" id="townRenIn" value="${esc(r.title)}" maxlength="80" autocomplete="off"><button type="submit" class="town-ren-ok" title="Сохранить">✓</button></form>`
+      : `<div class="town-c-title"><h2 title="Двойной клик — переименовать">${esc(r.title)}</h2><button type="button" class="town-ren-btn" data-act="rename" title="Переименовать мастерскую" aria-label="Переименовать">✎</button></div>`
+    cardEl.innerHTML = `<div class="town-c-h">${titleHtml}${r.host ? `<span class="town-c-host">мастерская ${esc(r.host)}</span>` : ''}</div>
       ${planHtml}
       <ul class="town-c-list">${r.agents
         .map(
@@ -160,6 +216,108 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
         <button type="button" class="town-btn" data-act="pause">${canPause ? 'Пауза' : 'Продолжить'}</button>
       </div>`
     cardEl.classList.add('on')
+    if (editingRename) {
+      const inp = cardEl.querySelector<HTMLInputElement>('#townRenIn')
+      if (inp) (inp.focus(), inp.select())
+    }
+  }
+
+  async function openAgentCard(roomId: string, agentId: string) {
+    selectedAgent = { roomId, agentId }
+    selectedId = roomId
+    cardEl.classList.remove('on')
+    agentSteps = []
+    renderAgentCard()
+    const [raw, full] = await Promise.all([deps.onLoadRaw(roomId, agentId).catch(() => []), deps.onLoadRoom(roomId).catch(() => null)])
+    if (selectedAgent?.roomId === roomId && selectedAgent?.agentId === agentId) {
+      agentSteps = formatRawSteps(raw)
+      agentFullRoom = full
+      renderAgentCard()
+    }
+  }
+
+  function closeAgentCard(backToHouse = false) {
+    selectedAgent = null
+    agentCardEl.classList.remove('on')
+    if (backToHouse && selectedId) renderCard(selectedId)
+  }
+
+  function renderAgentCard() {
+    if (!selectedAgent) {
+      agentCardEl.classList.remove('on')
+      return
+    }
+    const { roomId, agentId } = selectedAgent
+    const r = allRooms.find((x) => x.id === roomId)
+    const rawR = rawSummaries.find((x) => x.id === roomId)
+    const a = r?.agents.find((x) => x.id === agentId)
+    const rawA = rawR?.agents?.[agentId]
+    if (!r || !a) return closeAgentCard(false)
+
+    const ctxUsed = rawA?.ctx || 0
+    const ctxMax = rawA?.ctxMax || 200
+    const ctxPct = Math.min(100, Math.round((ctxUsed / Math.max(1, ctxMax)) * 100))
+    const openPerm = agentFullRoom?.msgs.find((m) => m.t === 'perm' && m.a === agentId && m.permState === 'ask')
+    const openAsk = agentFullRoom?.msgs.find((m) => m.t === 'ask' && m.a === agentId && m.askState === 'open')
+
+    const pendingHtml = openPerm
+      ? `<div class="town-a-wait">
+          <div class="town-a-wt">Просит разрешение</div>
+          <div class="town-a-wb">${esc(openPerm.cmd || openPerm.h)}</div>
+          <div class="town-a-wact">
+            <button type="button" class="town-btn pri" data-aperm="${esc(openPerm.id)}:1">Разрешить</button>
+            <button type="button" class="town-btn" data-aperm="${esc(openPerm.id)}:0">Отклонить</button>
+          </div>
+        </div>`
+      : openAsk
+        ? `<div class="town-a-wait">
+            <div class="town-a-wt">Спрашивает тебя</div>
+            <div class="town-a-wb">${esc(openAsk.h)}</div>
+            <form class="town-a-askform" data-aask="${esc(openAsk.id)}">
+              <input class="town-hq-in grow" name="ans" placeholder="Ответ агенту…" required>
+              <button type="submit" class="town-btn pri">Ответить</button>
+            </form>
+          </div>`
+        : ''
+
+    const stepsHtml = agentSteps.length
+      ? `<div class="town-a-sec">Последние шаги</div><ul class="town-a-steps">${agentSteps.map((s) => `<li class="${esc(s.k)}">${esc(s.text)}</li>`).join('')}</ul>`
+      : ''
+
+    const stCls = a.status === 'wait' ? 'wait' : a.status === 'work' ? 'work' : a.status === 'error' ? 'err' : ''
+    agentCardEl.innerHTML = `
+      <div class="town-a-top">
+        <button type="button" class="town-a-back" data-aact="back">← ${esc(r.title)}</button>
+        <button type="button" class="town-hq-close sm" data-aact="close" aria-label="Закрыть">×</button>
+      </div>
+      <div class="town-a-head">
+        <div>
+          <h2>${esc(a.name)}</h2>
+          <div class="town-a-meta">${esc(a.model)}${a.owner ? ` · ${esc(a.owner)}` : ''}</div>
+        </div>
+        <span class="town-a-pill ${stCls}"><i class="town-dot ${stCls}"></i>${STATUS_RU[a.status]}</span>
+      </div>
+      <div class="town-a-now">
+        <div class="town-a-sec">Сейчас делает</div>
+        <div class="town-a-doing">${esc(a.doing || 'свободен')}</div>
+        ${a.live ? `<div class="town-a-live">${esc(a.live)}</div>` : ''}
+      </div>
+      <div class="town-c-plan town-a-ctx">
+        <div class="town-c-bar"><i style="width:${ctxPct}%"></i></div>
+        <span>контекст ${ctxUsed}/${ctxMax}k</span>
+      </div>
+      ${pendingHtml}
+      ${stepsHtml}
+      <form class="town-a-form" id="townAgentForm">
+        <input class="town-hq-in grow" name="text" placeholder="Спросить или дать указание ${esc(a.name)}…" required>
+        <button type="submit" class="town-btn pri">Сказать</button>
+      </form>
+      <div class="town-a-acts">
+        ${a.status === 'work' ? `<button type="button" class="town-btn town-stop-btn" data-aact="stop">Остановить</button>` : ''}
+        <button type="button" class="town-btn" data-aact="dm">Личный чат</button>
+        <button type="button" class="town-btn town-a-drawer" data-aact="drawer">Подробно</button>
+      </div>`
+    agentCardEl.classList.add('on')
   }
 
   function renderFeed() {
@@ -200,33 +358,130 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
         town.destroy()
         town = null
       }
+      closeAgentCard(false)
       renderCard(null)
       return
     }
     if (!town) {
       town = createTown(stage, {
-        onRoom: (id) => renderCard(id),
-        onAgent: (rid, aid) => deps.onAgent(rid, aid),
-        onOpenRoom: (rid) => deps.onOpenRoom(rid)
+        onRoom: (id) => {
+          if (id !== selectedAgent?.roomId) closeAgentCard(false)
+          renderCard(id)
+        },
+        onAgent: (rid, aid) => void openAgentCard(rid, aid),
+        onOpenRoom: (rid) => deps.onOpenRoom(rid),
+        onHQ: () => {
+          closeAgentCard(false)
+          renderCard(null)
+          void hq.open('board')
+        }
       })
     }
     town.set(visible())
-    if (selectedId) renderCard(selectedId)
+    if (selectedAgent) renderAgentCard()
+    else if (selectedId && !editingRename) renderCard(selectedId)
+  }
+
+  const commitRename = async () => {
+    if (!editingRename || !selectedId) return
+    const inp = cardEl.querySelector<HTMLInputElement>('#townRenIn')
+    const val = (inp?.value || '').trim()
+    editingRename = false
+    const cur = allRooms.find((x) => x.id === selectedId)
+    if (val && cur && val !== cur.title) {
+      await deps.onRenameRoom(selectedId, val)
+      deps.onToast(`Переименовано: ${val}`)
+    } else {
+      renderCard(selectedId)
+    }
   }
 
   const onCardClick = (e: MouseEvent) => {
     if (!selectedId) return
     const ag = (e.target as HTMLElement).closest<HTMLElement>('[data-ca]')
-    if (ag) return deps.onAgent(selectedId, ag.dataset.ca!)
+    if (ag) return void openAgentCard(selectedId, ag.dataset.ca!)
     const act = (e.target as HTMLElement).closest<HTMLElement>('[data-act]')
     if (!act) return
-    if (act.dataset.act === 'open') deps.onOpenRoom(selectedId)
-    else if (act.dataset.act === 'pause') {
+    if (act.dataset.act === 'rename') {
+      editingRename = true
+      renderCard(selectedId)
+    } else if (act.dataset.act === 'open') {
+      deps.onOpenRoom(selectedId)
+    } else if (act.dataset.act === 'pause') {
       const r = allRooms.find((x) => x.id === selectedId)
       if (r) {
         const isRunning = !r.paused && ['working', 'planning', 'final', 'discuss'].includes(r.phase)
         deps.onTogglePause(r.id, isRunning)
       }
+    }
+  }
+
+  const onCardDbl = (e: MouseEvent) => {
+    if ((e.target as HTMLElement).closest('.town-c-title h2') && selectedId && !editingRename) {
+      editingRename = true
+      renderCard(selectedId)
+    }
+  }
+
+  const onCardSubmit = (e: Event) => {
+    if ((e.target as HTMLElement).id === 'townRenForm') {
+      e.preventDefault()
+      void commitRename()
+    }
+  }
+
+  const onCardKey = (e: KeyboardEvent) => {
+    if (editingRename && e.key === 'Escape') {
+      e.stopPropagation()
+      editingRename = false
+      renderCard(selectedId)
+    }
+  }
+
+  const onAgentCardClick = async (e: MouseEvent) => {
+    if (!selectedAgent) return
+    const { roomId, agentId } = selectedAgent
+    const perm = (e.target as HTMLElement).closest<HTMLElement>('[data-aperm]')
+    if (perm) {
+      const [msgId, yes] = perm.dataset.aperm!.split(':')
+      await deps.onPerm(roomId, msgId, yes === '1')
+      void openAgentCard(roomId, agentId)
+      return
+    }
+    const act = (e.target as HTMLElement).closest<HTMLElement>('[data-aact]')
+    if (!act) return
+    if (act.dataset.aact === 'back') closeAgentCard(true)
+    else if (act.dataset.aact === 'close') closeAgentCard(false)
+    else if (act.dataset.aact === 'stop') {
+      deps.onStopAgent(roomId, agentId)
+      deps.onToast('Остановлен')
+    } else if (act.dataset.aact === 'dm') {
+      deps.onOpenDM(roomId, agentId)
+    } else if (act.dataset.aact === 'drawer') {
+      deps.onOpenDrawer(roomId, agentId)
+    }
+  }
+
+  const onAgentCardSubmit = async (e: Event) => {
+    if (!selectedAgent) return
+    const { roomId, agentId } = selectedAgent
+    const form = e.target as HTMLFormElement
+    if (form.id === 'townAgentForm') {
+      e.preventDefault()
+      const inp = form.querySelector<HTMLInputElement>('input[name="text"]')
+      const text = (inp?.value || '').trim()
+      if (!text) return
+      const prefix = agentId === 'lead' ? '' : `@${agentId} `
+      await deps.onSendToRoom(roomId, prefix + text, false)
+      if (inp) inp.value = ''
+      deps.onToast('Отправлено агенту')
+    } else if (form.dataset.aask) {
+      e.preventDefault()
+      const inp = form.querySelector<HTMLInputElement>('input[name="ans"]')
+      const ans = (inp?.value || '').trim()
+      if (!ans) return
+      await deps.onAnswer(roomId, form.dataset.aask, ans)
+      void openAgentCard(roomId, agentId)
     }
   }
 
@@ -237,14 +492,27 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
     town?.focus(target.id, false)
   }
 
-  const onFitClick = () => town?.fitAll()
+  const onHqClick = () => {
+    closeAgentCard(false)
+    renderCard(null)
+    town?.focusHQ(false)
+    void hq.open('board')
+  }
+
+  const onFitClick = () => {
+    closeAgentCard(false)
+    town?.fitAll()
+  }
   const onNewClick = () => deps.onNewTask()
   const onSideClick = () => deps.onToggleSide()
 
   const setFilter = (f: 'all' | 'mine' | 'friend') => {
     filter = f
     filterBtns.forEach((b) => b.classList.toggle('on', b.dataset.tf === f))
-    if (selectedId && !visible().some((r) => r.id === selectedId)) renderCard(null)
+    if (selectedId && !visible().some((r) => r.id === selectedId)) {
+      closeAgentCard(false)
+      renderCard(null)
+    }
     syncScene()
   }
   const onFilterClick = (e: MouseEvent) => {
@@ -253,7 +521,13 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
   }
 
   cardEl.addEventListener('click', onCardClick)
+  cardEl.addEventListener('dblclick', onCardDbl)
+  cardEl.addEventListener('submit', onCardSubmit)
+  cardEl.addEventListener('keydown', onCardKey)
+  agentCardEl.addEventListener('click', onAgentCardClick)
+  agentCardEl.addEventListener('submit', onAgentCardSubmit)
   waitBtn.addEventListener('click', onWaitClick)
+  hqBtn.addEventListener('click', onHqClick)
   fitBtn.addEventListener('click', onFitClick)
   newBtn.addEventListener('click', onNewClick)
   sideBtn.addEventListener('click', onSideClick)
@@ -261,29 +535,58 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
   const feedTimer = setInterval(renderFeed, 2000)
 
   allRooms = mapRooms(initial)
+  hq.updateRooms(initial)
   trackChanges(allRooms, true)
   renderCounts()
   syncScene()
 
   return {
     update(list: TownSummary[]) {
+      rawSummaries = list
       allRooms = mapRooms(list)
+      hq.updateRooms(list)
       trackChanges(allRooms, false)
       renderCounts()
       syncScene()
+      if (selectedAgent) {
+        const { roomId, agentId } = selectedAgent
+        void deps
+          .onLoadRaw(roomId, agentId)
+          .then((raw) => {
+            if (selectedAgent?.roomId === roomId && selectedAgent?.agentId === agentId) {
+              agentSteps = formatRawSteps(raw)
+              renderAgentCard()
+            }
+          })
+          .catch(() => {})
+      }
     },
     focus(id: string, instant = false) {
+      closeAgentCard(false)
       town?.focus(id, instant)
+    },
+    openHQ(tab: 'board' | 'chat' = 'board') {
+      closeAgentCard(false)
+      renderCard(null)
+      town?.focusHQ(true)
+      void hq.open(tab)
     },
     setFilter,
     destroy() {
       clearInterval(feedTimer)
       cardEl.removeEventListener('click', onCardClick)
+      cardEl.removeEventListener('dblclick', onCardDbl)
+      cardEl.removeEventListener('submit', onCardSubmit)
+      cardEl.removeEventListener('keydown', onCardKey)
+      agentCardEl.removeEventListener('click', onAgentCardClick)
+      agentCardEl.removeEventListener('submit', onAgentCardSubmit)
       waitBtn.removeEventListener('click', onWaitClick)
+      hqBtn.removeEventListener('click', onHqClick)
       fitBtn.removeEventListener('click', onFitClick)
       newBtn.removeEventListener('click', onNewClick)
       sideBtn.removeEventListener('click', onSideClick)
       filterBtns.forEach((b) => b.removeEventListener('click', onFilterClick))
+      hq.destroy()
       town?.destroy()
       town = null
       root.innerHTML = ''

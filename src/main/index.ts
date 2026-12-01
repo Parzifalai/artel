@@ -378,6 +378,21 @@ function wire() {
   ipcMain.handle('rooms', () => summaries())
   ipcMain.handle('room', (_e, id: string) => { const r = engines.get(id)?.room; return r ? { ...r, raw: {} } : null })
   ipcMain.handle('skills', () => readSkills())
+  ipcMain.handle('hq', () => {
+    try {
+      return JSON.parse(readFileSync(path.join(dataDir(), 'hq.json'), 'utf8'))
+    } catch {
+      return { tasks: [], notes: [] }
+    }
+  })
+  ipcMain.handle('hqSave', (_e, data: unknown) => {
+    try {
+      writeFileSync(path.join(dataDir(), 'hq.json'), JSON.stringify(data, null, 2))
+      return true
+    } catch {
+      return false
+    }
+  })
   ipcMain.handle('setSkill', (_e, name: string, p: { mode?: string; agents?: string[] }) => {
     if (typeof name !== 'string' || !name || name.length > 120) return readSkills()
     const prefs = (settings.skillPrefs ||= {})
@@ -697,10 +712,17 @@ function snaps() {
       await state(`ui.townFocus(${JSON.stringify(pickRoom.id)}, true)`)
       await shot('t2-house', '', 1400)
       await click('#townCard .town-c-ag', 900)
-      log.push('город — окно агента открыто: ' + (await state(`document.getElementById('drawer').classList.contains('on')`)))
+      log.push('город — карточка агента открыта: ' + (await state(`document.getElementById('townAgentCard').classList.contains('on')`)))
       await shot('t3-agent', '', 1000)
+      await click('#townAgentCard .town-a-drawer', 700)
+      log.push('город — окно агента открыто: ' + (await state(`document.getElementById('drawer').classList.contains('on')`)))
       await state(`ui.closeDrawer()`)
       await new Promise((r) => setTimeout(r, 400))
+      await state(`ui.townHQ('board')`)
+      await shot('t5-hq-board', '', 900)
+      await click('[data-htab="chat"]', 700)
+      await shot('t6-hq-chat', '', 900)
+      await click('[data-hact="close"]', 400)
       await click('[data-tf="friend"]', 1200)
       log.push('город — фильтр Друга активен: ' + (await state(`document.querySelector('[data-tf="friend"]')?.classList.contains('on')`)))
       await shot('t4-friend', '', 1500)

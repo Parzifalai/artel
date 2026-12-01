@@ -1695,7 +1695,7 @@ const ui: Record<string, any> = {
       agentName,
       modelLabel: plainModel,
       agentColor,
-      onAgent: async (roomId, agentId) => {
+      onOpenDrawer: async (roomId, agentId) => {
         if (!cur || cur.id !== roomId) {
           const r = await api.room(roomId)
           if (!r) return
@@ -1704,13 +1704,31 @@ const ui: Record<string, any> = {
         openDrawer(agentId)
       },
       onOpenRoom: (roomId) => openRoom(roomId),
+      onOpenDM: async (roomId, agentId) => {
+        const dmId = await api.openDM(roomId, agentId)
+        if (dmId) openRoom(dmId)
+      },
+      onOpenFriends: () => ui.friends(),
       onTogglePause: (roomId, running) => (running ? api.pause(roomId) : api.resume(roomId)),
+      onStopAgent: (roomId, agentId) => api.stopAgent(roomId, agentId),
+      onRenameRoom: (roomId, title) => api.roomMeta(roomId, { title }),
+      onSendToRoom: (roomId, text, interrupt = false) => api.send(roomId, text, interrupt),
+      onLoadRaw: (roomId, agentId) => api.raw(roomId, agentId),
+      onLoadRoom: (roomId) => api.room(roomId),
+      onPerm: (roomId, msgId, yes) => api.perm(roomId, msgId, yes),
+      onAnswer: (roomId, msgId, text) => api.answer(roomId, msgId, text),
+      onLoadHq: () => api.hq(),
+      onSaveHq: (data) => api.hqSave(data),
+      onToast: (msg) => toast(msg),
       onNewTask: () => ui.home(),
       onToggleSide: () => ui.toggleSide2()
     })
   },
   townFocus(id: string, instant = false) {
     townCtrl?.focus(id, instant)
+  },
+  townHQ(tab: 'board' | 'chat' = 'board') {
+    townCtrl?.openHQ(tab)
   },
   townFilter(f: 'all' | 'mine' | 'friend') {
     townCtrl?.setFilter(f)

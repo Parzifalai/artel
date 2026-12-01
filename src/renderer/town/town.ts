@@ -42,10 +42,12 @@ export interface TownEvents {
   onAgent?: (roomId: string, agentId: string) => void
   onRoom?: (roomId: string | null) => void
   onOpenRoom?: (roomId: string) => void
+  onHQ?: () => void
 }
 export interface TownInstance {
   set(rooms: TownRoom[]): void
   focus(id: string, instant?: boolean): void
+  focusHQ(instant?: boolean): void
   fitAll(): void
   destroy(): void
 }
@@ -335,6 +337,9 @@ function createFallbackTown(el: HTMLElement, ev: TownEvents): TownInstance {
     focus(id) {
       ev.onRoom?.(id)
     },
+    focusHQ() {
+      ev.onHQ?.()
+    },
     fitAll() {
       ev.onRoom?.(null)
     },
@@ -369,6 +374,8 @@ interface HouseRig {
   winMats: THREE.MeshStandardMaterial[]
   shopMat: THREE.MeshStandardMaterial
   lanternMat: THREE.MeshStandardMaterial
+  signMat: THREE.MeshStandardMaterial
+  signTitle: string
   light?: THREE.PointLight
   agents: Map<string, AgentRig>
   agentNodes: THREE.Object3D[]
@@ -483,6 +490,7 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
   let layoutKey = ''
   let waterMesh: THREE.Object3D | null = null
   let waterLen = 12
+  let waterCenterX = 0
   let waterReflective = false
   let disableReflector = false
 
@@ -562,7 +570,8 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
     // вывеска мастерской: название чата на эмалевой табличке
     const st = signTex(r.title, r.color)
     disposables.push(st)
-    const sign = new THREE.Mesh(new THREE.BoxGeometry(Math.min(w - 0.6, 3.4), 0.5, 0.08), [mat.frame, mat.frame, mat.frame, mat.frame, new THREE.MeshStandardMaterial({ map: st, roughness: 0.5 }), mat.frame])
+    const signMat = new THREE.MeshStandardMaterial({ map: st, roughness: 0.5 })
+    const sign = new THREE.Mesh(new THREE.BoxGeometry(Math.min(w - 0.6, 3.4), 0.5, 0.08), [mat.frame, mat.frame, mat.frame, mat.frame, signMat, mat.frame])
     sign.position.set(0, H1 + H2 * 0.08, D / 2 + 0.2)
     g.add(sign)
     // маленький латунный фонарь над дверью: загорается, когда работа сдана (phase === 'done')
@@ -620,7 +629,7 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
     overlay.append(label)
     const rig: HouseRig = {
       r, g, w, base: new THREE.Vector3(x, y0, z),
-      winMats, shopMat, lanternMat,
+      winMats, shopMat, lanternMat, signMat, signTitle: r.title,
       agents: new Map(), agentNodes: [], mullions: [],
       label, heat: -1, doneAt: r.phase === 'done' ? -10 : -1, pick
     }
@@ -761,7 +770,7 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
   }
 
   /* --- канал-зеркало или простая тёмная вода --- */
-  function mountWater(len: number, useReflector: boolean) {
+  function mountWater(len: number, useReflector: boolean, centerX = waterCenterX) {
     if (waterMesh) {
       world.remove(waterMesh)
       if (waterReflective) (waterMesh as unknown as { dispose?: () => void }).dispose?.()
@@ -769,6 +778,7 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
       waterMesh = null
     }
     waterLen = len
+    waterCenterX = centerX
     const geo = new THREE.PlaneGeometry(len, 3.2)
     if (useReflector && !disableReflector) {
       const refl = new Reflector(geo, {
@@ -778,14 +788,14 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
         clipBias: 0.003
       })
       refl.rotation.x = -Math.PI / 2
-      refl.position.set(len / 2 - 6, 0.04, 11.4)
+      refl.position.set(centerX, 0.04, 11.4)
       world.add(refl)
       waterMesh = refl
       waterReflective = true
     } else {
       const flat = new THREE.Mesh(geo, mat.flatWater)
       flat.rotation.x = -Math.PI / 2
-      flat.position.set(len / 2 - 6, 0.04, 11.4)
+      flat.position.set(centerX, 0.04, 11.4)
       flat.receiveShadow = true
       world.add(flat)
       waterMesh = flat
@@ -793,44 +803,143 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
     }
   }
 
+  /* --- Главный офис (штаб артели): здание в начале улицы для задач и переписки --- */
+  let hqGroup: THREE.Group | null = null
+  let hqLabel: HTMLButtonElement | null = null
+  function buildHQ() {
+    if (hqLabel) hqLabel.remove()
+    const g = new THREE.Group()
+    const w = 5.4
+    const D = 4.6
+    const H1 = 3.2
+    const H2 = 2.4
+    g.position.set(-5.6, 0, 0.4)
+    const wall = new THREE.MeshStandardMaterial({ map: plasterTex('#8e9299'), roughness: 0.9 })
+    // цоколь и два этажа
+    const base = new THREE.Mesh(new THREE.BoxGeometry(w + 0.3, 0.3, D + 0.3), mat.stone)
+    base.position.y = 0.15
+    const body = new THREE.Mesh(new THREE.BoxGeometry(w, H1 + H2, D), wall)
+    body.position.y = (H1 + H2) / 2
+    const cornice = new THREE.Mesh(new THREE.BoxGeometry(w + 0.36, 0.18, D + 0.36), mat.roofEdge)
+    cornice.position.y = H1 + 0.05
+    const topCornice = new THREE.Mesh(new THREE.BoxGeometry(w + 0.36, 0.16, D + 0.36), mat.roofEdge)
+    topCornice.position.y = H1 + H2
+    g.add(base, body, cornice, topCornice)
+    // двускатная крыша + латунная башенка-фонарь на коньке
+    const roofH = 1.75
+    const shape = new THREE.Shape()
+    shape.moveTo(-D / 2 - 0.38, 0)
+    shape.lineTo(D / 2 + 0.38, 0)
+    shape.lineTo(0, roofH)
+    shape.closePath()
+    const roofGeo = new THREE.ExtrudeGeometry(shape, { depth: w + 0.56, bevelEnabled: false })
+    roofGeo.translate(0, 0, -(w + 0.56) / 2)
+    const roof = new THREE.Mesh(roofGeo, mat.roof)
+    roof.rotation.y = Math.PI / 2
+    roof.position.y = H1 + H2
+    g.add(roof)
+    const cupolaBase = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.65, 0.95), mat.roofEdge)
+    cupolaBase.position.y = H1 + H2 + roofH + 0.12
+    const cupolaGlow = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.42, 8), new THREE.MeshStandardMaterial({ color: '#2b241a', emissive: P.amber, emissiveIntensity: 1.35 }))
+    cupolaGlow.position.y = H1 + H2 + roofH + 0.62
+    const cupolaCap = new THREE.Mesh(new THREE.ConeGeometry(0.58, 0.48, 8), mat.brass)
+    cupolaCap.position.y = H1 + H2 + roofH + 1.02
+    g.add(cupolaBase, cupolaGlow, cupolaCap)
+    // тёплые окна на двух этажах
+    const hqWinMat = new THREE.MeshStandardMaterial({ color: '#1a1816', emissive: P.amber, emissiveIntensity: 1.05, roughness: 0.3 })
+    for (const wx of [-1.75, -0.6, 0.6, 1.75]) {
+      const f2 = new THREE.Mesh(new THREE.BoxGeometry(0.76, 1.25, 0.09), mat.frame)
+      f2.position.set(wx, H1 + H2 * 0.52, D / 2 + 0.05)
+      const p2 = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 1.08), hqWinMat)
+      p2.position.set(wx, H1 + H2 * 0.52, D / 2 + 0.1)
+      g.add(f2, p2)
+    }
+    for (const wx of [-1.75, 1.75]) {
+      const f1 = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.5, 0.09), mat.frame)
+      f1.position.set(wx, 1.45, D / 2 + 0.05)
+      const p1 = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 1.32), hqWinMat)
+      p1.position.set(wx, 1.45, D / 2 + 0.1)
+      g.add(f1, p1)
+    }
+    // входной портик с латунными колоннами и дверью
+    const door = new THREE.Mesh(new THREE.BoxGeometry(1.15, 2.1, 0.12), mat.woodDark)
+    door.position.set(0, 1.15, D / 2 + 0.04)
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.12, 0.72), mat.brass)
+    canopy.position.set(0, 2.38, D / 2 + 0.35)
+    for (const px of [-0.78, 0.78]) {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 2.25, 10), mat.brass)
+      col.position.set(px, 1.2, D / 2 + 0.58)
+      g.add(col)
+    }
+    const step = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.16, 0.7), mat.stone)
+    step.position.set(0, 0.08, D / 2 + 0.35)
+    g.add(door, canopy, step)
+    // вывеска «Главный офис»
+    const hqSignT = signTex('Главный офис', '#25272d')
+    disposables.push(hqSignT)
+    const hqSign = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.54, 0.09), [mat.brass, mat.brass, mat.brass, mat.brass, new THREE.MeshStandardMaterial({ map: hqSignT, roughness: 0.45 }), mat.brass])
+    hqSign.position.set(0, H1 + 0.14, D / 2 + 0.22)
+    g.add(hqSign)
+    g.traverse((o) => ((o as THREE.Mesh).isMesh && ((o.castShadow = true), (o.receiveShadow = true))))
+    const pick = new THREE.Mesh(new THREE.BoxGeometry(w, H1 + H2 + roofH + 1, D), new THREE.MeshBasicMaterial({ visible: false }))
+    pick.position.y = (H1 + H2 + roofH + 1) / 2
+    pick.userData = { hq: true }
+    g.add(pick)
+    pickables.push(pick)
+    world.add(g)
+    hqGroup = g
+
+    hqLabel = document.createElement('button')
+    hqLabel.className = 'town-plate town-plate-hq'
+    hqLabel.type = 'button'
+    hqLabel.innerHTML = `<span class="town-plate-t">Главный офис</span><span class="town-plate-s work">задачи и связь</span>`
+    hqLabel.addEventListener('click', () => {
+      flyTo(g.position.clone().add(new THREE.Vector3(0, 2.2, 1.6)), 23, false)
+      ev.onHQ?.()
+    })
+    overlay.append(hqLabel)
+  }
+
   /* --- улица, канал, мост, фонари, деревья, подиум макета --- */
   const lampLights: THREE.PointLight[] = []
   function buildStreet(span: number, friendX: number | null, houseCount: number) {
-    const len = span + 12
+    const startX = -10.5
+    const len = span - startX + 8
+    const centerX = startX + len / 2
     const plinth = new THREE.Mesh(new RoundedBoxGeometry(len + 8, 2.4, 30, 4, 0.6), mat.plinth)
-    plinth.position.set(len / 2 - 6, -1.2, -1)
+    plinth.position.set(centerX, -1.2, -1)
     plinth.receiveShadow = true
     world.add(plinth)
     // латунная табличка на торце макета — деталь мира «модель на столе»
     const plate = new THREE.Mesh(new THREE.BoxGeometry(5, 0.7, 0.06), new THREE.MeshStandardMaterial({ color: '#8f7446', metalness: 0.85, roughness: 0.35 }))
-    plate.position.set(len / 2 - 6, -1.2, 14.05)
+    plate.position.set(centerX, -1.2, 14.05)
     world.add(plate)
     // мостовая и тротуары
     const st = new THREE.Mesh(new THREE.PlaneGeometry(len, 5), mat.street)
     st.rotation.x = -Math.PI / 2
-    st.position.set(len / 2 - 6, 0.01, 6.2)
+    st.position.set(centerX, 0.01, 6.2)
     st.receiveShadow = true
     world.add(st)
     for (const zz of [3.25, 9.15]) {
       const walk = new THREE.Mesh(new THREE.BoxGeometry(len, 0.16, 0.9), mat.walk)
-      walk.position.set(len / 2 - 6, 0.08, zz)
+      walk.position.set(centerX, 0.08, zz)
       walk.receiveShadow = true
       const curb = new THREE.Mesh(new THREE.BoxGeometry(len, 0.18, 0.08), mat.curb)
-      curb.position.set(len / 2 - 6, 0.09, zz + (zz < 6 ? 0.45 : -0.45))
+      curb.position.set(centerX, 0.09, zz + (zz < 6 ? 0.45 : -0.45))
       world.add(walk, curb)
     }
     // задний уступ: второй ряд мастерских стоит выше
     const terrace = new THREE.Mesh(new THREE.BoxGeometry(len, 2.2, 9), mat.stone)
-    terrace.position.set(len / 2 - 6, 1.1, -9.6)
+    terrace.position.set(centerX, 1.1, -9.6)
     terrace.receiveShadow = true
     world.add(terrace)
-    for (let hx = -4; hx < len - 6; hx += 3.2) {
+    for (let hx = startX + 1.5; hx < startX + len - 2; hx += 3.2) {
       const hedge = new THREE.Mesh(new RoundedBoxGeometry(2.6, 0.7, 0.7, 2, 0.25), mat.leaf)
       hedge.position.set(hx, 2.55, -13.6)
       hedge.castShadow = true
       world.add(hedge)
     }
-    for (let tx = 0; tx < len - 6; tx += 7.5) {
+    for (let tx = startX + 3; tx < startX + len - 2; tx += 7.5) {
       for (const [cx, cy, cz, cr] of [[0, 3.7, 0, 0.8], [0.4, 3.3, 0.2, 0.55]]) {
         const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(cr, 1), mat.leaf2)
         crown.position.set(tx + 2 + cx, cy, -12.6 + cz)
@@ -839,10 +948,10 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
       }
     }
     // канал перед макетом: Reflector при <= 12 мастерских и быстром кадре, иначе спокойная тёмная вода
-    mountWater(len, houseCount <= 12 && !disableReflector)
+    mountWater(len, houseCount <= 12 && !disableReflector, centerX)
     for (const zz of [9.75, 13.05]) {
       const wallW = new THREE.Mesh(new THREE.BoxGeometry(len, 0.6, 0.3), mat.stone)
-      wallW.position.set(len / 2 - 6, 0.3, zz)
+      wallW.position.set(centerX, 0.3, zz)
       wallW.receiveShadow = true
       world.add(wallW)
     }
@@ -856,7 +965,7 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
       world.add(arch, deck)
     }
     // фонари вдоль улицы: тёплые лужицы света на брусчатке
-    for (let lx = -2; lx < len - 6; lx += 9) {
+    for (let lx = startX + 2; lx < startX + len - 2; lx += 9) {
       const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 2.6, 10), mat.frame)
       post.position.set(lx, 1.3, 9.0)
       const head = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.34, 0.26), mat.lamp)
@@ -874,7 +983,7 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
       }
     }
     // деревья: низкополигональные кроны
-    for (let tx = 2; tx < len - 6; tx += 11) {
+    for (let tx = startX + 4; tx < startX + len - 4; tx += 11) {
       const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 1.1, 8), mat.trunk)
       trunk.position.set(tx + 4.5, 0.55, 9.1)
       trunk.castShadow = true
@@ -950,10 +1059,11 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
         span += w + 1.6
       })
     }
+    buildHQ()
     buildStreet(span, friendX, rooms.length)
-    moon.target.position.set(span / 2, 0, 0)
-    moon.shadow.camera.left = -span / 2 - 10
-    moon.shadow.camera.right = span / 2 + 10
+    moon.target.position.set(span / 2 - 2, 0, 0)
+    moon.shadow.camera.left = -span / 2 - 16
+    moon.shadow.camera.right = span / 2 + 12
     moon.shadow.camera.top = 22
     moon.shadow.camera.bottom = -22
     moon.shadow.camera.updateProjectionMatrix()
@@ -987,6 +1097,14 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
       const ar = h.agents.get(a.id)
       if (ar) ar.a = a
     }
+    if (r.title !== h.signTitle) {
+      h.signMat.map?.dispose()
+      const nextSign = signTex(r.title, r.color)
+      disposables.push(nextSign)
+      h.signMat.map = nextSign
+      h.signMat.needsUpdate = true
+      h.signTitle = r.title
+    }
     const working = r.agents.filter((a) => a.status === 'work').length
     const waiting = r.agents.filter((a) => a.status === 'wait').length
     const state = r.paused ? 'на паузе' : waiting ? 'ждёт тебя' : r.phase === 'discuss' ? 'совещание' : working ? `работают ${working}` : r.phase === 'done' ? 'готово' : 'свободны'
@@ -1012,6 +1130,7 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
   }
   function fitAll(animate = true) {
     const box = new THREE.Box3()
+    if (hqGroup) box.expandByObject(hqGroup)
     for (const h of houses.values()) box.expandByObject(h.g)
     if (box.isEmpty()) box.set(new THREE.Vector3(-5, 0, -5), new THREE.Vector3(5, 3, 5))
     const c = box.getCenter(new THREE.Vector3())
@@ -1046,18 +1165,20 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
     const agentHit = hits.find((x) => x.object.userData.agent)
     if (agentHit) {
       const h = houses.get(agentHit.object.userData.room)
-      return { house: h || null, agent: h?.agents.get(agentHit.object.userData.agent) || null }
+      return { house: h || null, agent: h?.agents.get(agentHit.object.userData.agent) || null, hq: false }
     }
+    if (hits.find((x) => x.object.userData.hq)) return { house: null, agent: null, hq: true }
     const houseHit = hits.find((x) => x.object.userData.room)
-    return { house: houseHit ? houses.get(houseHit.object.userData.room) || null : null, agent: null }
+    return { house: houseHit ? houses.get(houseHit.object.userData.room) || null : null, agent: null, hq: false }
   }
   let downAt = { x: 0, y: 0 }
   const onMove = (e: PointerEvent) => {
     const r = hit(e)
     hoverAgent = r.agent
     hoverHouse = r.house
-    renderer.domElement.style.cursor = r.agent || r.house ? 'pointer' : 'grab'
+    renderer.domElement.style.cursor = r.agent || r.house || r.hq ? 'pointer' : 'grab'
     for (const h of houses.values()) h.label.classList.toggle('hover', h === hoverHouse)
+    hqLabel?.classList.toggle('hover', r.hq)
     markActive()
   }
   const onDown = (e: PointerEvent) => {
@@ -1067,7 +1188,11 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
   const onClick = (e: MouseEvent) => {
     if (Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 5) return
     const r = hit(e)
-    if (r.agent && r.house) {
+    if (r.hq && hqGroup) {
+      select(null, false)
+      flyTo(hqGroup.position.clone().add(new THREE.Vector3(0, 2.2, 1.6)), 23, false)
+      ev.onHQ?.()
+    } else if (r.agent && r.house) {
       select(r.house.r.id, false)
       const p = r.agent.g.getWorldPosition(new THREE.Vector3())
       flyTo(p.add(new THREE.Vector3(0, 0.6, 0)), 13, false)
@@ -1272,6 +1397,14 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
     const hgt = renderer.domElement.clientHeight
     const seen = new Set<string>()
     const seenLive = new Set<string>()
+    if (hqGroup && hqLabel) {
+      const hqDist = camera.position.distanceTo(hqGroup.position)
+      v.copy(hqGroup.position).add(new THREE.Vector3(0, 7.6, 0.9)).project(camera)
+      const hqVis = v.z < 1 && hqDist >= 26
+      hqLabel.style.opacity = hqVis ? '1' : '0'
+      hqLabel.style.pointerEvents = hqVis ? 'auto' : 'none'
+      hqLabel.style.transform = `translate(-50%,-50%) translate(${((v.x + 1) / 2) * w}px,${((1 - v.y) / 2) * hgt}px)`
+    }
     for (const h of houses.values()) {
       const dist = camera.position.distanceTo(h.g.position)
       v.copy(h.g.position).add(new THREE.Vector3(0, 6.1, 0.9)).project(camera)
@@ -1367,6 +1500,10 @@ export function createTown(el: HTMLElement, ev: TownEvents = {}): TownInstance {
       select(id, !instant)
       const h = houses.get(id)
       if (h && instant) flyTo(h.g.position.clone().add(new THREE.Vector3(0, 1.6, 1.6)), 15 + h.w * 1.6, true)
+    },
+    focusHQ: (instant = false) => {
+      select(null, false)
+      if (hqGroup) flyTo(hqGroup.position.clone().add(new THREE.Vector3(0, 2.2, 1.6)), 23, instant)
     },
     fitAll: () => (select(null, false), fitAll()),
     destroy() {
