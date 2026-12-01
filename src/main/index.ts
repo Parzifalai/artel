@@ -27,6 +27,14 @@ const ds = findDeepSeek()
 const cx = codexConfig()
 const dc = dshConfig()
 let win: BrowserWindow | null = null
+/** Безопасная отправка в окно: не падает, если окно уже закрыто или уничтожено */
+function send(ch: string, ...args: any[]) {
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+    try {
+      win.webContents.send(ch, ...args)
+    } catch {}
+  }
+}
 
 /* ---------- настройки и хранение ---------- */
 const dataDir = () => path.join(app.getPath('userData'), 'artel')
@@ -59,7 +67,7 @@ const mobile = new MobileServer(
     resume: (roomId) => engines.get(roomId)?.resume(),
     stopAgent: (roomId, agentId) => engines.get(roomId)?.stopAgent(agentId)
   },
-  () => win?.webContents.send('mobile', mobile.status())
+  () => send('mobile', mobile.status())
 )
 const skillCache: { list: Skill[]; at: number } = { list: [], at: 0 }
 const saveTimers = new Map<string, NodeJS.Timeout>()
@@ -93,9 +101,9 @@ function pushRoom(room: Room) {
     room.id,
     setTimeout(() => {
       sendTimers.delete(room.id)
-      win?.webContents.send('room', { ...room, raw: {} })
-      win?.webContents.send('rooms', summaries())
-      win?.webContents.send('pending', pending())
+      send('room', { ...room, raw: {} })
+      send('rooms', summaries())
+      send('pending', pending())
       mobile.broadcast()
     }, 120)
   )
@@ -109,7 +117,7 @@ const limits: Record<string, Limits> = {
   ds: { windows: [], updated: 0, note: 'DeepSeek Harness не сообщает лимиты подписки в фоне' }
 }
 function pushLimits() {
-  win?.webContents.send('limits', limits)
+  send('limits', limits)
 }
 function refreshCodexLimits() {
   const l = codexLimits()
@@ -169,7 +177,7 @@ const bridgeDeps: BridgeDeps = {
   face: () => settings.avatar || '',
   confirm: async (text) => {
     if (process.env.ARTEL_BRIDGETEST) return true
-    if (!win) return false
+    if (!win || win.isDestroyed()) return false
     win.flashFrame(true)
     const r = await dialog.showMessageBox(win, { type: 'question', title: 'Общий чат', message: text, buttons: ['Пустить', 'Не пускать'], defaultId: 1, cancelId: 1, noLink: true })
     return r.response === 0
@@ -298,6 +306,9 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url)
     return { action: 'deny' }
+  })
+  win.on('closed', () => {
+    win = null
   })
   if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else win.loadFile(path.join(__dirname, '../renderer/index.html'))
@@ -494,8 +505,8 @@ function wireRest() {
     else if (typeof p.group === 'string') room.group = p.group.trim().slice(0, 40)
     if (typeof p.archived === 'boolean') room.archived = p.archived || undefined
     saveRoom(room)
-    win?.webContents.send('rooms', summaries())
-    win?.webContents.send('room', room)
+    send('rooms', summaries())
+    send('room', room)
   })
   /** Пригласить друга в этот чат: репозиторий на GitHub + код приглашения */
   ipcMain.handle('invite', (_e, id: string) => doInvite(id))
@@ -519,7 +530,7 @@ async function doInvite(id: string): Promise<{ code?: string; error?: string }> 
     if (room.shared) return { code: room.shared.code }
     const relay = relayUrl()
     if (!relay) return { error: 'relay' }
-    const say = (t: string) => win?.webContents.send('inviteNote', t)
+    const say = (t: string) => send('inviteNote', t)
     const repo = await ensureRepo(room.cwd, settings.nick, say)
     if ('error' in repo) return { error: repo.error }
     const key = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('')
@@ -626,78 +637,6 @@ function bridgetest() {
       done()
     }
   })
-  // полоска с кнопками окна красится в цвет неба текущей темы
-  ipcMain.handle('overlay', (_e, color: string) => {
-    if (win && /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(color)) try { win.setTitleBarOverlay({ color, symbolColor: '#a3a9b8', height: 44 }) } catch {}
-  })
-  ipcMain.handle('pause', (_e, id: string) => engines.get(id)?.pause())
-  ipcMain.handle('resume', (_e, id: string) => engines.get(id)?.resume())
-  ipcMain.handle('stopAgent', (_e, id: string, a: string) => engines.get(id)?.stopAgent(a))
-  ipcMain.handle('setWorktrees', (_e, id: string, on: boolean) => engines.get(id)?.setWorktrees(!!on))
-  ipcMain.handle('graph', async (_e, id: string, rebuild?: boolean) => {
-    const r = engines.get(id)?.room
-    if (!r) return { ok: false, source: 'builtin', nodes: [], links: [], stats: { nodes: 0, links: 0, files: 0, communities: 0 }, generatedAt: Date.now(), error: 'Чат не найден' }
-    r.graphStatus = 'building'
-    pushRoom(r)
-    const g = await ensureGraph(r.cwd, !!rebuild)
-    r.graphStatus = g.ok ? 'ready' : 'error'
-    pushRoom(r)
-    return g
-  })
-  ipcMain.handle('mobile', (_e, cmd: 'status' | 'start' | 'stop') => {
-    if (cmd === 'start') return mobile.start()
-    if (cmd === 'stop') return mobile.stop()
-    return mobile.status()
-  })
-  ipcMain.handle('setAgent', (_e, id: string, a: string, patch: { model?: string; effort?: string }) => {
-    const eng = engines.get(id)
-    const ag = eng?.room.agents[a]
-    if (!eng || !ag) return
-    eng.setAgent(a, { model: patch?.model, effort: patch?.effort })
-  })
-  ipcMain.handle('setMax', (_e, id: string, max: number) => {
-    engines.get(id)?.setMax(max)
-  })
-  ipcMain.handle('openNative', (_e, id: string, a: string) => {
-    const r = engines.get(id)?.room
-    return r ? openNative(r, a) : 'Чат не найден'
-  })
-  ipcMain.handle('openFolder', (_e, p: string) => {
-    // только настоящие папки: исполняемый файл через эту кнопку не запустится
-    try {
-      if (typeof p === 'string' && statSync(p).isDirectory()) return shell.openPath(p)
-    } catch {}
-    return 'Это не папка'
-  })
-  ipcMain.handle('openDM', (_e, id: string, agentId: string) => {
-    const src = engines.get(id)?.room
-    const a = src?.agents[agentId]
-    if (!src || !a) return null
-    if (src.shared && a.owner !== settings.nick) return null // личный чат — только со своими агентами: чужие работают на ПК друга
-    const dmId = `dm-${id}-${agentId}`
-    if (!engines.has(dmId)) {
-      const copy = { ...a, allowed: [...a.allowed], ctx: 0, needsClean: false, sessionId: undefined, fork: a.h === 'claude' ? a.sessionId : undefined, note: `${a.doing} в чате «${src.title}»`, status: 'idle' as const, tok: 0 }
-      const room: Room = { id: dmId, title: src.title, cwd: src.cwd, mode: 'dm', members: [agentId], agents: { [agentId]: copy }, msgs: [], tl: [], raw: {}, plan: [], turn: 0, max: 999, paused: false, phase: 'idle', dm: agentId, created: Date.now(), updated: Date.now() }
-      room.msgs.push({ id: 'w', t: 'ev', time: new Date().toTimeString().slice(0, 5), ico: 'chat', h: 'Личный чат. Работа агента в команде продолжается, здесь только вы двое' })
-      engines.set(dmId, new RoomEngine(room, ctx))
-      pushRoom(room)
-    }
-    return dmId
-  })
-  ipcMain.handle('deleteRoom', (_e, id: string) => {
-    if (!SAFE_ID.test(id)) return
-    stopShare(id)
-    engines.get(id)?.dispose()
-    engines.delete(id)
-    clearTimeout(saveTimers.get(id))
-    saveTimers.delete(id)
-    clearTimeout(sendTimers.get(id))
-    sendTimers.delete(id)
-    rmSync(roomFile(id), { force: true })
-    rmSync(path.join(dataDir(), 'checkpoints', id), { recursive: true, force: true })
-    win?.webContents.send('rooms', summaries())
-    win?.webContents.send('pending', pending())
-  })
 }
 
 /** Служебные снимки интерфейса без запуска агентов: ARTEL_SNAP="папка для снимков" */
@@ -723,6 +662,21 @@ function snaps() {
   const log: string[] = []
   win.webContents.once('did-finish-load', async () => {
     await shot('1-home', '', 2500)
+    // волна «команда закончила»: три кадра по ходу
+    await shot('1w-wave-a', 'ui.finishWave()', 150)
+    await shot('1w-wave-b', '', 100)
+    await shot('1w-wave-c', '', 100)
+    // 3D-граф «Космос»: только если в данных есть тестовый чат rmgraph01 (копия проекта во временной папке)
+    if (await state(`!!document.querySelector('[data-room="rmgraph01"]')`).catch(() => false)) {
+      await state(`ui.open('rmgraph01')`)
+      await state(`ui.openGraph()`)
+      await shot('g1-graph', '', 9000)
+      await state(`ui.graphTest('src/main/index.ts','edit','Claude'); ui.graphTest('src/renderer/graph.ts','read','Codex'); ui.graphTest('src/shared/types.ts','read','Codex')`)
+      await shot('g2-hot', '', 1800)
+      await state(`ui.graphZoom(1.8)`)
+      await shot('g3-zoom', '', 1500)
+      await state(`ui.closeGraph()`)
+    }
     await click('[data-room="rmx1iprj6"] .row')
     log.push('чат открыт: ' + (await state(`!document.getElementById('chat').classList.contains('hidden')`)))
     await shot('2-chat')
@@ -1239,6 +1193,82 @@ function themeshots() {
 
 /** Ярлык Artel в меню «Пуск» с его значком и тем же AppUserModelId, что у окна:
  *  тогда Windows 11 показывает значок Artel, а не атом Electron (и на панели задач тоже) */
+/** Обработчики окна (пауза, остановка, модель агента, граф, телефон, удаление чата…). Раньше по ошибке сидели внутри bridgetest и в обычном запуске не регистрировались */
+function wireCore() {
+  // полоска с кнопками окна красится в цвет неба текущей темы
+  ipcMain.handle('overlay', (_e, color: string) => {
+    if (win && /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(color)) try { win.setTitleBarOverlay({ color, symbolColor: '#a3a9b8', height: 44 }) } catch {}
+  })
+  ipcMain.handle('pause', (_e, id: string) => engines.get(id)?.pause())
+  ipcMain.handle('resume', (_e, id: string) => engines.get(id)?.resume())
+  ipcMain.handle('stopAgent', (_e, id: string, a: string) => engines.get(id)?.stopAgent(a))
+  ipcMain.handle('setWorktrees', (_e, id: string, on: boolean) => engines.get(id)?.setWorktrees(!!on))
+  ipcMain.handle('graph', async (_e, id: string, rebuild?: boolean) => {
+    const r = engines.get(id)?.room
+    if (!r) return { ok: false, source: 'builtin', nodes: [], links: [], stats: { nodes: 0, links: 0, files: 0, communities: 0 }, generatedAt: Date.now(), error: 'Чат не найден' }
+    r.graphStatus = 'building'
+    pushRoom(r)
+    const g = await ensureGraph(r.cwd, !!rebuild)
+    r.graphStatus = g.ok ? 'ready' : 'error'
+    pushRoom(r)
+    return g
+  })
+  ipcMain.handle('mobile', (_e, cmd: 'status' | 'start' | 'stop') => {
+    if (cmd === 'start') return mobile.start()
+    if (cmd === 'stop') return mobile.stop()
+    return mobile.status()
+  })
+  ipcMain.handle('setAgent', (_e, id: string, a: string, patch: { model?: string; effort?: string }) => {
+    const eng = engines.get(id)
+    const ag = eng?.room.agents[a]
+    if (!eng || !ag) return
+    eng.setAgent(a, { model: patch?.model, effort: patch?.effort })
+  })
+  ipcMain.handle('setMax', (_e, id: string, max: number) => {
+    engines.get(id)?.setMax(max)
+  })
+  ipcMain.handle('openNative', (_e, id: string, a: string) => {
+    const r = engines.get(id)?.room
+    return r ? openNative(r, a) : 'Чат не найден'
+  })
+  ipcMain.handle('openFolder', (_e, p: string) => {
+    // только настоящие папки: исполняемый файл через эту кнопку не запустится
+    try {
+      if (typeof p === 'string' && statSync(p).isDirectory()) return shell.openPath(p)
+    } catch {}
+    return 'Это не папка'
+  })
+  ipcMain.handle('openDM', (_e, id: string, agentId: string) => {
+    const src = engines.get(id)?.room
+    const a = src?.agents[agentId]
+    if (!src || !a) return null
+    if (src.shared && a.owner !== settings.nick) return null // личный чат — только со своими агентами: чужие работают на ПК друга
+    const dmId = `dm-${id}-${agentId}`
+    if (!engines.has(dmId)) {
+      const copy = { ...a, allowed: [...a.allowed], ctx: 0, needsClean: false, sessionId: undefined, fork: a.h === 'claude' ? a.sessionId : undefined, note: `${a.doing} в чате «${src.title}»`, status: 'idle' as const, tok: 0 }
+      const room: Room = { id: dmId, title: src.title, cwd: src.cwd, mode: 'dm', members: [agentId], agents: { [agentId]: copy }, msgs: [], tl: [], raw: {}, plan: [], turn: 0, max: 999, paused: false, phase: 'idle', dm: agentId, created: Date.now(), updated: Date.now() }
+      room.msgs.push({ id: 'w', t: 'ev', time: new Date().toTimeString().slice(0, 5), ico: 'chat', h: 'Личный чат. Работа агента в команде продолжается, здесь только вы двое' })
+      engines.set(dmId, new RoomEngine(room, ctx))
+      pushRoom(room)
+    }
+    return dmId
+  })
+  ipcMain.handle('deleteRoom', (_e, id: string) => {
+    if (!SAFE_ID.test(id)) return
+    stopShare(id)
+    engines.get(id)?.dispose()
+    engines.delete(id)
+    clearTimeout(saveTimers.get(id))
+    saveTimers.delete(id)
+    clearTimeout(sendTimers.get(id))
+    sendTimers.delete(id)
+    rmSync(roomFile(id), { force: true })
+    rmSync(path.join(dataDir(), 'checkpoints', id), { recursive: true, force: true })
+    send('rooms', summaries())
+    send('pending', pending())
+  })
+}
+
 function startMenuShortcut() {
   if (process.platform !== 'win32' || process.env.ARTEL_DATA) return
   try {
@@ -1257,6 +1287,7 @@ app.whenReady().then(() => {
   loadRooms()
   refreshCodexLimits()
   wire()
+  wireCore()
   createWindow()
   initTools(win!, path.join(dataDir(), 'tools'), (id) => engines.get(id)?.room.cwd)
   onShot((room, agent, file) => engines.get(room)?.shot?.(agent, file))
@@ -1270,6 +1301,8 @@ app.whenReady().then(() => {
   bridgetest()
 })
 app.on('window-all-closed', () => {
+  for (const t of sendTimers.values()) clearTimeout(t)
+  sendTimers.clear()
   flushSaves()
   mobile.stop()
   for (const e of engines.values()) e.dispose()

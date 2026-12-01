@@ -438,3 +438,115 @@ export class Backdrop {
     if (!this.still) ctx.drawImage(this.scene, 0, 0, W, H)
   }
 }
+
+/** Волна «команда закончила»: кольцо из символов расходится от поля ввода. Свой прозрачный холст поверх любой темы (и «Океана») */
+export class FinishWave {
+  static SEC = 2.4
+  private ctx: CanvasRenderingContext2D
+  private wave: { x: number; y: number; t0: number } | null = null
+  private raf = 0
+  constructor(private canvas: HTMLCanvasElement, private theme: () => string) {
+    this.ctx = canvas.getContext("2d")!
+    addEventListener("resize", () => this.resize())
+    this.resize()
+  }
+  private resize() {
+    const dpr = Math.min(devicePixelRatio || 1, 2)
+    this.canvas.width = this.canvas.clientWidth * dpr
+    this.canvas.height = this.canvas.clientHeight * dpr
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  }
+  /** Запустить из точки окна; при «меньше движения» в системе — не запускается */
+  pulse(x: number, y: number) {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return
+    this.wave = { x, y, t0: performance.now() }
+    cancelAnimationFrame(this.raf)
+    let last = 0
+    const tick = (now: number) => {
+      if (!this.wave) return
+      // ~30 кадров в секунду, как у фона
+      if (now - last >= 30) {
+        last = now
+        const W = this.canvas.clientWidth
+        const H = this.canvas.clientHeight
+        this.ctx.clearRect(0, 0, W, H)
+        this.step(W, H)
+      }
+      if (this.wave) this.raf = requestAnimationFrame(tick)
+    }
+    this.raf = requestAnimationFrame(tick)
+  }
+
+  /** Кольцо из символов: на гребне плотные знаки, за ним — тонкий контур из / \ - |, следом второе, бледное кольцо */
+  private step(W: number, H: number) {
+    const w = this.wave
+    if (!w) return
+    const p = (performance.now() - w.t0) / 1000 / FinishWave.SEC
+    if (p >= 1) return void ((this.wave = null), this.ctx.clearRect(0, 0, W, H))
+    const th = THEMES.find((x) => x.id === this.theme())
+    const ease = 1 - Math.pow(1 - p, 2.2)
+    const far = Math.max(Math.hypot(w.x, w.y), Math.hypot(W - w.x, w.y), Math.hypot(w.x, H - w.y), Math.hypot(W - w.x, H - w.y))
+    const R = 24 + (far + 60) * ease
+    const R2 = R * 0.62 // второе кольцо отстаёт
+    const fadeAll = Math.pow(1 - p, 1.3) * Math.min(1, p * 8) // быстро проявилась, плавно гаснет
+    const cell = 12
+    const rowH = cell * 1.25
+    const band = cell * (2.2 + 3 * (1 - p)) // гребень шире в начале, тоньше к краям экрана
+    const { ctx } = this
+    ctx.font = `500 ${cell}px "Geist Mono", Consolas, monospace`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    const lineChar = (dx: number, dy: number) => {
+      // касательная к окружности: перпендикуляр к направлению от центра (ось y смотрит вниз)
+      let a = (Math.atan2(dy, dx) * 180) / Math.PI + 90
+      a = ((a % 180) + 180) % 180
+      return a < 22.5 || a >= 157.5 ? '-' : a < 67.5 ? '\\' : a < 112.5 ? '|' : '/'
+    }
+    // перебираем только строки и клетки рядом с кольцами, а не всю сетку
+    const yMin = Math.max(0, w.y - R - band)
+    const yMax = Math.min(H, w.y + R + band)
+    const r0 = Math.floor(yMin / rowH)
+    for (let row = r0; row * rowH <= yMax; row++) {
+      const y = row * rowH + rowH / 2
+      const dy = y - w.y
+      for (const RR of [R, R2]) {
+        const outer = RR + band
+        if (Math.abs(dy) > outer) continue
+        const inner = Math.max(0, RR - band * 2.4)
+        const xo = Math.sqrt(outer * outer - dy * dy)
+        const xi = Math.abs(dy) < inner ? Math.sqrt(inner * inner - dy * dy) : 0
+        // две дуги строки: слева и справа от центра
+        for (const [s, e] of [[w.x - xo, w.x - xi], [w.x + xi, w.x + xo]]) {
+          for (let c = Math.max(0, Math.floor(s / cell)); c * cell <= Math.min(W, e); c++) {
+            const x = c * cell + cell / 2
+            const dx = x - w.x
+            const d = Math.hypot(dx, dy)
+            const off = d - RR // >0 — перед гребнем, <0 — за ним
+            const h = hash(c * 7919 + row * 104729 + Math.floor(R / 40) * 31)
+            let ch: string
+            let L: number
+            if (RR === R && off > -band * 0.5 && off < band * 0.5) {
+              // гребень: плотные символы, рваный край
+              if (h < 0.18 + 0.3 * p) continue
+              L = 0.95 - Math.abs(off) / band
+              ch = CHARS[Math.max(5, Math.min(CHARS.length - 1, Math.floor(L * CHARS.length)))]
+            } else if (off <= -band * 0.5 && off > -band * 2.4) {
+              // тонкий контур за гребнем — пунктиром
+              if (h < 0.45) continue
+              L = 0.55 * (1 + off / (band * 2.4))
+              ch = lineChar(dx, dy)
+            } else if (RR === R2 && Math.abs(off) < band * 0.35) {
+              if (h < 0.55) continue
+              L = 0.35
+              ch = lineChar(dx, dy)
+            } else continue
+            const alpha = Math.min(1, (0.3 + L * 0.7) * fadeAll * (RR === R2 ? 0.55 : 1))
+            if (alpha < 0.03) continue
+            ctx.fillStyle = color(Math.min(1, L + 0.05), 0.35, alpha, th?.ink)
+            ctx.fillText(ch, x, y)
+          }
+        }
+      }
+    }
+  }
+}

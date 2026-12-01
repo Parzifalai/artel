@@ -57,6 +57,7 @@ export interface Task {
   skills?: string[] // скиллы владельца, которые староста назначил задаче
   wtDir?: string // изолированная папка git worktree для этой задачи
   wtBranch?: string // ветка git worktree
+  failedAgents?: string[] // исполнители, у которых эта задача не пошла (чтобы не гонять по кругу)
 }
 
 export interface Diff {

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Город артели — прототип</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+/* шрифты Artel: Google Sans Flex (латиница) + Onest (кириллица) */
+@font-face{font-family:"Artel Sans";src:url(../../../src/renderer/fonts/gsf-latin.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+2000-206F;font-weight:100 900}
+@font-face{font-family:"Artel Sans";src:url(../../../src/renderer/fonts/onest-cyrillic.woff2) format("woff2");unicode-range:U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116;font-weight:100 900}
+@font-face{font-family:Onest;src:url(../../../src/renderer/fonts/onest-cyrillic.woff2) format("woff2");font-weight:100 900}
+/* нейтрали графитовые, акцент один — янтарь света мастерских */
+:root{--bg:#0b0c0f;--s1:#131519;--s2:#191b20;--hair:rgba(232,234,240,.08);--t1:#eceef3;--t2:#a9aeba;--t3:#717784;--amber:#ffb45c;--ease:cubic-bezier(.2,.7,.2,1)}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:var(--bg);color:var(--t1);font:14px/1.45 "Artel Sans",system-ui,sans-serif;overflow:hidden}
+.top{position:fixed;inset:0 0 auto 0;height:56px;display:flex;align-items:center;gap:24px;padding:0 24px;z-index:3;background:linear-gradient(#0b0c0f,rgba(11,12,15,0));pointer-events:none}
+.top>*{pointer-events:auto}
+.top h1{font-size:16px;font-weight:500}
+#counts{display:flex;gap:16px;color:var(--t2);font-size:13px;font-variant-numeric:tabular-nums}
+#counts span{display:flex;align-items:center;gap:8px}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--t3);display:inline-block;flex:none}
+.dot.work{background:var(--amber)}
+.dot.wait{background:var(--amber);box-shadow:0 0 0 3px rgba(255,180,92,.18)}
+.tools{margin-left:auto;display:flex;gap:8px}
+.seg{display:flex;padding:2px;border-radius:10px;background:var(--s1);border:1px solid var(--hair)}
+.seg button,.btn{font:inherit;font-size:13px;color:var(--t2);background:none;border:0;height:28px;padding:0 12px;border-radius:8px;cursor:pointer;transition:background-color .15s var(--ease),color .15s var(--ease)}
+.seg button.on{background:var(--s2);color:var(--t1);box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
+.seg button:hover,.btn:hover{color:var(--t1)}
+.btn{height:32px;border:1px solid var(--hair);background:var(--s1)}
+.btn.pri{background:#e9e6df;color:#16181c;border-color:transparent}
+.btn.pri:hover{background:#fff;color:#16181c}
+button:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+#stage{position:fixed;inset:0}
+.town-canvas{display:block;width:100%;height:100%;cursor:grab;outline:none}
+.town-labels{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+/* табличка мастерской — тихая, читается поверх сцены */
+.town-plate{position:absolute;left:0;top:0;display:flex;flex-direction:column;align-items:center;gap:0;padding:6px 12px 7px;border-radius:10px;background:rgba(17,18,22,.82);border:1px solid var(--hair);color:var(--t1);font:inherit;pointer-events:auto;cursor:pointer;white-space:nowrap;transition:background-color .15s var(--ease),border-color .15s var(--ease)}
+.town-plate:hover,.town-plate.hover{background:rgba(24,26,31,.92)}
+.town-plate.on{border-color:rgba(255,180,92,.45)}
+.town-plate-t{font-size:13px;font-weight:500}
+.town-plate-s{font-size:12px;color:var(--t3)}
+.town-plate-s.work{color:#e9c08f}
+.town-plate-s.wait{color:var(--amber)}
+.town-plate-m{font-size:11.5px;color:var(--t3);font-variant-numeric:tabular-nums}
+.town-ask{position:absolute;left:0;top:0;width:24px;height:24px;border-radius:8px;background:var(--amber);color:#2b1a05;font-weight:600;font-size:14px;display:grid;place-items:center}
+.town-file{position:absolute;left:0;top:0;padding:2px 8px;border-radius:6px;background:rgba(10,24,26,.85);color:#8be9df;font:11.5px Consolas,monospace;white-space:nowrap}
+.town-tip{position:absolute;left:0;top:0;display:flex;flex-direction:column;padding:8px 12px;border-radius:10px;background:rgba(17,18,22,.94);border:1px solid var(--hair);opacity:0;transition:opacity .12s var(--ease);min-width:160px;max-width:280px}
+.town-tip b{font-weight:500;font-size:13px}
+.town-tip span{font-size:12px;color:var(--t3)}
+.town-tip em{font-style:normal;font-size:12.5px;color:var(--t2);margin-top:4px}
+/* карточка мастерской */
+#card{position:fixed;top:72px;right:24px;width:320px;padding:20px;border-radius:16px;background:var(--s1);border:1px solid var(--hair);z-index:3;opacity:0;transform:translateY(-6px);pointer-events:none;transition:opacity .2s var(--ease),transform .2s var(--ease)}
+#card.on{opacity:1;transform:none;pointer-events:auto}
+.c-h h2{font-size:18px;font-weight:500}
+.c-host{font-size:12px;color:var(--t3)}
+.c-plan{display:flex;align-items:center;gap:12px;margin:12px 0 16px;color:var(--t2);font-size:12.5px;font-variant-numeric:tabular-nums}
+.c-bar{flex:1;height:4px;border-radius:2px;background:var(--s2)}
+.c-bar i{display:block;height:100%;border-radius:2px;background:var(--amber)}
+.c-list{list-style:none;padding:0;display:flex;flex-direction:column;gap:8px}
+.c-list li{display:grid;grid-template-columns:6px auto 1fr;align-items:baseline;gap:8px;font-size:13px}
+.c-list .dot{transform:translateY(-2px)}
+.c-list span{color:var(--t3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.c-act{display:flex;gap:8px;margin-top:20px}
+.c-act .btn{flex:1}
+#feed{position:fixed;left:24px;bottom:24px;display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--t2);z-index:3}
+#feed div:first-child{color:var(--t1)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div id="stage" aria-label="Город артели: мастерские команд агентов"></div>
+<header class="top">
+  <h1>Город</h1>
+  <div id="counts"></div>
+  <div class="tools">
+    <div class="seg" role="group" aria-label="Какие мастерские показать"><button data-f="all" class="on">Все</button><button data-f="mine">Мои</button><button data-f="friend">Друга</button></div>
+    <button class="btn" id="fit">Весь город</button>
+  </div>
+</header>
+<aside id="card" aria-live="polite"></aside>
+<div id="feed" aria-live="polite"></div>
+<script src="town.bundle.js"></script>
+</body>
+</html>

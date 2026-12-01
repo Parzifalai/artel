@@ -996,12 +996,9 @@ h1,h2,.sk-top h2{font-weight:450;letter-spacing:-.01em}
 #chat>.msgs,#chat>.chat-foot{position:relative;z-index:1}
 #chat.tl-open::before{left:calc(50% - var(--tl-w,380px) / 2);width:min(940px,calc((100% - var(--tl-w,380px)) * .92))} /* правая панель открыта: размытие стоит по центру оставшейся колонки */
 
-/* ================= у каждого агента свой цвет: значок, имя и полоска слева у сообщений ================= */
+/* ================= у каждого агента свой цвет: значок и имя ================= */
 .mark[style*="--c"]{color:var(--c)}
-.msg.ag-msg .msg-b{border-left:2px solid color-mix(in srgb,var(--c) 55%,transparent);padding-left:12px;margin-left:-2px}
 .msg.ag-msg .who{color:var(--c)!important}
-.msg.ag-msg.lead-msg .msg-b{border-left-color:rgba(238,240,245,.35)}
-.msg.friend .msg-b{border-left:2px solid color-mix(in srgb,var(--friend) 60%,transparent);padding-left:12px}
 .msg.friend .who{color:var(--friend)}
 :root{--friend:#7fd3a0}
 .typing .mark[style*="--c"]{box-shadow:0 0 0 1px color-mix(in srgb,var(--c) 35%,transparent)}
@@ -1325,3 +1322,23 @@ body.mac .gr-head{padding:0 18px 0 82px}
 .mob-url{font-size:12px;color:var(--t2);background:var(--n0);border:1px solid var(--line);border-radius:8px;padding:7px 10px;word-break:break-all}
 .mob-acts{display:flex;gap:8px;flex-wrap:wrap}
 @media (max-width:600px){.mob-box{flex-direction:column;align-items:stretch}.mob-qr{align-self:center}}
+
+/* волна «команда закончила» — прозрачный слой поверх фона любой темы, под интерфейсом */
+#waveCanvas{position:fixed;inset:0;width:100vw;height:100vh;z-index:0;pointer-events:none}
+
+/* 3D-граф «Космос»: подписи поверх сцены, легенда работы агентов */
+.gr-3d{position:absolute;inset:0;cursor:grab;background:#02030a}
+.gr-3d canvas{display:block;outline:none}
+.gr-labels{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.gr-lbl{position:absolute;left:0;top:0;padding:1px 6px;border-radius:6px;font-size:11.5px;color:rgba(226,232,248,.72);white-space:nowrap;text-shadow:0 1px 6px rgba(2,3,10,.9);transition:opacity .2s var(--ease),color .3s var(--ease);will-change:transform}
+.gr-lbl.strong{color:rgba(244,246,252,.95);font-weight:500}
+.gr-lbl.hot{color:#ffe08a;background:rgba(60,44,6,.55);box-shadow:0 0 0 1px rgba(255,210,74,.28),0 0 18px rgba(255,210,74,.25)}
+.gr-legend{position:absolute;left:16px;bottom:16px;display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:12px;background:rgba(8,10,18,.62);border:1px solid var(--hair2);backdrop-filter:blur(14px);font-size:12px;color:var(--t2);pointer-events:none;max-width:320px}
+.gr-lg-k{display:flex;align-items:center;gap:6px;color:var(--t3);font-size:11.5px}
+.gr-lg-n{margin-left:6px;opacity:.8}
+.gr-dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.gr-dot.read{background:#c9a94a;box-shadow:0 0 6px rgba(255,210,74,.35)}
+.gr-dot.edit{background:#ffd24a;box-shadow:0 0 10px rgba(255,210,74,.9);margin-left:6px}
+.gr-lg-row{color:var(--t1);animation:grIn .35s var(--ease)}
+.gr-lg-row.edit{color:#ffe08a}
+@keyframes grIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}

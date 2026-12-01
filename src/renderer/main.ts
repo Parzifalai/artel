@@ -1,8 +1,8 @@
 // Интерфейс Artel: стартовый экран, общий чат, план старосты, ход работы, окна агентов, темы
 import './styles.css'
 import type { Agent, Env, GraphData, GraphNode, Limits, MobileStatus, Msg, Pending, RawLine, Room, Skill } from '../shared/types'
-import { Backdrop, drawThumb, migrateTheme, THEMES } from './bg'
-import { GraphViewer } from './graph'
+import { Backdrop, FinishWave, drawThumb, migrateTheme, THEMES } from './bg'
+import type { GraphViewer } from './graph'
 import { OceanEngine } from './ocean/engine'
 
 declare global {
@@ -20,6 +20,7 @@ let rooms: Summary[] = []
 let limits: Record<string, Limits> = {}
 let cur: Room | null = null
 let bd: Backdrop
+let fw: FinishWave | null = null
 let pending: Pending[] = []
 const drafts = new Map<string, string>() // недописанные ответы на вопросы агентов: не теряются при обновлении экрана
 const S = {
@@ -1752,6 +1753,7 @@ const ui: Record<string, any> = {
     S.watch = !S.watch
     renderHome()
   },
+  finishWave: () => finishWave(),
   // одна кнопка «Настройки» раскрывает папку, старосту, дозорного и режим
   toggleSet(force?: boolean) {
     const open = force ?? !$('composerSet').classList.contains('open')
@@ -2409,7 +2411,15 @@ const ui: Record<string, any> = {
       box.classList.remove('hidden')
       box.innerHTML = `<div class="gr-in-h"><b>${esc(n.label)}</b><span class="tag n">${esc(n.kind)}</span></div>${n.file ? `<div class="gr-in-f mono">${esc(n.file)}</div>` : ''}<div class="gr-in-m">Связей: ${n.degree} · модуль #${n.community + 1}</div>${n.file ? `<button class="btn sec sm" style="width:100%;justify-content:center;margin:8px 0" data-click="ui.graphOpenFile(${esc(JSON.stringify(n.file))})">${ico('file')}Открыть файл</button>` : ''}${neighbors.length ? `<div class="gr-in-lbl">Связанные узлы (${neighbors.length})</div><div class="gr-in-list">${neighbors.slice(0, 30).map((nb) => `<button data-click="ui.graphSelect(${esc(JSON.stringify(nb.id))})">${esc(nb.label)}<small>${esc(nb.kind)}</small></button>`).join('')}</div>` : ''}`
     }
-    graphViewer = new GraphViewer(canvas, data, renderInfo)
+    // 3D-движок (three.js) грузится только при открытии графа — запуск Artel не тяжелеет
+    const { GraphViewer: Viewer } = await import('./graph')
+    if (!S.graphOpen) return
+    graphViewer = new Viewer(canvas, data, renderInfo)
+    // старые события не повторяем, но последние 6 подсветим — чтобы граф не был «мёртвым», если команда уже работает
+    graphSeen.clear()
+    const acts = cur.tl.filter((e) => e.k === 'read' || e.k === 'edit')
+    for (const e of acts.slice(0, -6)) graphSeen.add(e.id)
+    setTimeout(() => cur && graphTouch(cur), 1200)
     const q = document.getElementById('grQ') as HTMLInputElement | null
     if (q) q.oninput = () => graphViewer?.setQuery(q.value)
   },
@@ -2421,6 +2431,8 @@ const ui: Record<string, any> = {
     syncBrowser()
   },
   graphZoom: (f: number) => graphViewer?.zoomBy(f),
+  // для проверок (ARTEL_SNAP): подсветить файл, как будто его тронул агент
+  graphTest: (p: string, k: 'read' | 'edit', who = '') => graphViewer?.touch(p, k, who),
   graphFit: () => graphViewer?.fit(),
   graphSelect: (id: string) => graphViewer?.selectById(id),
   graphOpenFile(rel: string) {
@@ -2547,6 +2559,34 @@ document.addEventListener('input', (e) => {
 })
 
 /* ======================= СТАРТ ======================= */
+/** События «читает/правит» из хода работы → подсветка узлов графа (каждое событие — один раз) */
+const graphSeen = new Set<string>()
+function graphTouch(r: Room) {
+  if (!graphViewer) return
+  const fresh = r.tl.filter((e) => (e.k === 'read' || e.k === 'edit') && !graphSeen.has(e.id))
+  for (const e of fresh) graphSeen.add(e.id)
+  const root = base(r.cwd)
+  // в событии: f — имя файла, d — папка вида «проект/src/main» (или абсолютная, если файл вне проекта)
+  const relOf = (f: string, d: string) => (d === root ? f : d.startsWith(root + '/') ? `${d.slice(root.length + 1)}/${f}` : `${d}/${f}`)
+  for (const e of fresh) {
+    const ag = r.agents[e.a]
+    const who = ag ? agentName(ag) : ''
+    const kind = e.k as 'read' | 'edit'
+    // несколько файлов в одной правке Codex: «изменён: src/a.ts» по строкам в подробностях
+    const many = e.det && / и ещё \d+$/.test(e.f) ? e.det.split('\n').map((s) => s.replace(/^[^:]*:\s*/, '').trim()).filter(Boolean) : []
+    if (many.length) for (const p of many) graphViewer.touch(p, kind, who)
+    else graphViewer.touch(relOf(e.f, e.d), kind, who)
+  }
+}
+
+/** Волна из символов от поля ввода открытого чата (или от низа окна, если поля не видно) */
+function finishWave() {
+  const c = document.querySelector<HTMLElement>('#chat:not(.hidden) .composer')?.getBoundingClientRect()
+  const x = c && c.width ? c.left + c.width / 2 : innerWidth / 2
+  const y = c && c.height ? c.top + c.height / 2 : innerHeight - 80
+  fw?.pulse(x, y)
+}
+
 async function boot() {
   env = await api.env()
   document.body.classList.toggle('mac', env.platform === 'darwin')
@@ -2556,8 +2596,13 @@ async function boot() {
   S.cwd = settings.recent[0] || ''
   S.skills = await api.skills()
   bd = new Backdrop($('bgCanvas') as HTMLCanvasElement)
+  fw = new FinishWave($('waveCanvas') as HTMLCanvasElement, () => (S.theme === 'cosmos' ? 'cosmos' : S.theme))
   api.onRoom((r: Room) => {
     if (cur && r.id === cur.id) {
+      // граф открыт — файлы, которые агенты читают или правят, загораются жёлтым
+      if (graphViewer) graphTouch(r)
+      // команда закончила все задачи — по фону от поля ввода расходится волна
+      if (r.phase === 'done' && cur.phase !== 'done' && S.view === 'chat') finishWave()
       cur = r
       if (!r.dm) {
         if (r.quiet && S.deliver !== 'chat') S.deliver = 'chat'

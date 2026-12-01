@@ -133,6 +133,8 @@ const WEB_DEPS_RE = /\b(vite|next|nuxt|astro|svelte|vue|react|react-dom|@angular
 const MAP_SKIP = new Set(['node_modules', '.git', 'out', 'dist', 'build', '.next', '.nuxt', '.cache', '.turbo', '__pycache__', '.venv', 'venv', '.artel', '.wrangler', 'coverage', 'target', 'graphify-out'])
 const DIFF_MAX_BYTES = 15_360 // до ~15 КБ дифф отдаём старосте прямо в промпте без инструментов
 const TRIVIAL_MAX_FILES = 2 // порог «мелочи» на проверке задачи: не больше 2 изменённых файлов
+/** Ошибки провайдера/лимита, при которых нет смысла повторять тем же агентом — сразу передаём задачу другому */
+const HARD_FAIL_RE = /rate.?limit|quota|limit reached|overloaded|\b429\b|\b529\b|exhausted|usage limit|credit|billing|auth|unauthenticated|login reached/i
 const TRIVIAL_MAX_LINES = 40 // порог «мелочи» на проверке задачи: не больше 40 добавленных/удалённых строк
 const RISKY_MAX_FILES = 8 // больше 8 файлов — рискованная задача, полное ревью с инструментами
 const RISKY_TOPIC_RE = /(вход|логин|парол|авторизац|аутентификац|токен|сесси[ияюей]|ключ|секрет|оплат|платеж|платёж|деньг|биллинг|тариф|подписк|касс|списан|удален|удалит|очистк|сброс|безопасн|прав[ао]\s+доступ|разрешени|\bauth\b|\blogin\b|\bpassword\b|\bsecret\b|\btoken\b|\bjwt\b|\boauth\b|\bpayment\b|\bbilling\b|\bstripe\b|\bcheckout\b|\brefund\b|\bdelete\b|\bdrop\b|\bdestroy\b|\bwipe\b|\bpurge\b|\brm\b|\bsecurity\b|\bpermission\b|\.env\b)/i
@@ -1089,14 +1091,18 @@ ${roster}${planHint ? `\n${planHint}` : ''}
         const task = tasks[idx]
         const rv = items.find((x) => x && String(x.task) === task.id) || items[idx] || j
         const ok = rv?.verdict === 'ok'
+        const wantReassign = rv?.verdict === 'reassign' || (typeof rv?.reassign === 'string' && rv.reassign)
         const fixes = Array.isArray(rv?.fixes) ? rv.fixes.map(String) : []
-        const say = String(rv?.say || (ok ? 'Принимаю.' : 'Нужны правки.'))
+        const say = String(rv?.say || (ok ? 'Принимаю.' : wantReassign ? 'Передаю задачу другому исполнителю.' : 'Нужны правки.'))
         this.msg({ t: 'review', a: 'lead', h: say, verdict: ok ? 'ok' : 'fix', fixes, task: task.id })
-        this.tl({ a: 'lead', k: 'check', f: `задачу «${short(task.title, 40)}»`, d: 'план старосты', det: ok ? 'Принято' : fixes.join('\n') })
+        this.tl({ a: 'lead', k: 'check', f: `задачу «${short(task.title, 40)}»`, d: 'план старосты', det: ok ? 'Принято' : fixes.join('\n') || say })
+        const curWorker = this.agent(task.agent)
+        if ((wantReassign || (!ok && task.fixes >= 2)) && curWorker && this.handoffTask(task, curWorker, say, typeof rv?.reassign === 'string' ? rv.reassign : typeof rv?.agent === 'string' ? rv.agent : undefined)) {
+          continue
+        }
         if (ok || task.fixes >= 2) {
           task.status = 'done'
-          const wa = this.agent(task.agent)
-          if (wa) wa.lastTaskId = task.id
+          if (curWorker) curWorker.lastTaskId = task.id
           void this.landWorktree(task)
         } else {
           task.fixes++
@@ -1472,11 +1478,19 @@ ${a.h === 'claude' ? SCOUT_RULE + '\n' : ''}${PERSONA}${a.memo ? `\n\nТвоя �
       this.launch(a, prompt, { cwd: taskCwd, system: a.sessionId ? undefined : this.workerSystem(a), mcp, midTask: !!extraPrompt }).then((r) => {
         if (r.killed) return void ((t.status = 'todo'), this.changed())
         if (!r.ok) {
+          const errText = r.error || 'неизвестная ошибка'
+          const hardFail = HARD_FAIL_RE.test(errText)
+          t.retries = (t.retries || 0) + 1
+          if (!hardFail && t.retries <= 1 && !this.room.paused) {
+            t.status = 'blocked'
+            t.block = 'error'
+            setTimeout(() => ((t.status = 'todo'), this.dispatch()), 3000)
+            return this.changed()
+          }
+          if (!this.room.paused && this.handoffTask(t, a, hardFail ? 'лимит или ошибка провайдера' : errText)) return
           t.status = 'blocked'
           t.block = 'error'
-          t.retries = (t.retries || 0) + 1
-          if (t.retries <= 1 && !this.room.paused) setTimeout(() => ((t.status = 'todo'), this.dispatch()), 3000)
-          else this.ev(`Задача «${t.title}» не получается у ${agentName(a)}. Напиши в чат, как быть, или нажми «Стоп» и «Продолжить»`, 'clock')
+          this.ev(`Задача «${t.title}» не получается у ${agentName(a)}. Напиши в чат, как быть, или нажми «Стоп» и «Продолжить»`, 'clock')
           return this.changed()
         }
         if (r.denials.length) {
@@ -1502,6 +1516,56 @@ ${a.h === 'claude' ? SCOUT_RULE + '\n' : ''}${PERSONA}${a.memo ? `\n\nТвоя �
         this.review(t)
       })
     })
+  }
+
+  /** Выбрать запасного исполнителя для передачи задачи (приоритет: без исчерпанного лимита, свободный, меньше расход) */
+  private pickFallbackAgent(t: Task, excludeId: string, preferredId?: string): Agent | null {
+    const tried = new Set([...(t.failedAgents || []), excludeId])
+    const cands = this.workers().filter((w) => !tried.has(w.id))
+    if (!cands.length) return null
+    if (preferredId) {
+      const pref = cands.find((w) => w.id === preferredId)
+      if (pref) return pref
+    }
+    const allLimits = this.ctx.limits?.() || {}
+    const maxUsed = (h: string) => {
+      const ws = allLimits[h]?.windows || []
+      return ws.length ? Math.max(...ws.map((x) => x.used)) : 0
+    }
+    cands.sort((x, y) => {
+      const ux = maxUsed(x.h)
+      const uy = maxUsed(y.h)
+      const ex = ux >= 95 ? 1 : 0
+      const ey = uy >= 95 ? 1 : 0
+      if (ex !== ey) return ex - ey
+      const bx = this.runs.has(x.id) ? 1 : 0
+      const by = this.runs.has(y.id) ? 1 : 0
+      if (bx !== by) return bx - by
+      return ux - uy
+    })
+    return cands[0]
+  }
+
+  /** Передать задачу другому исполнителю в комнате (со сбросом старого worktree) */
+  private handoffTask(t: Task, from: Agent, reason: string, preferredId?: string): boolean {
+    const next = this.pickFallbackAgent(t, from.id, preferredId)
+    if (!next) return false
+    t.failedAgents = [...new Set([...(t.failedAgents || []), from.id])]
+    if (t.wtDir || t.wtBranch) {
+      void cleanupWorktree(this.room.cwd, t.wtDir, t.wtBranch)
+      t.wtDir = undefined
+      t.wtBranch = undefined
+    }
+    t.agent = next.id
+    t.status = 'todo'
+    t.retries = 0
+    t.fixes = 0
+    delete t.block
+    this.ev(`${agentName(from)} не смог выполнить «${t.title}» (${short(reason, 120)}) — передаю задачу ${agentName(next)}`, 'flow')
+    this.tl({ a: next.id, k: 'plan', f: `подхватил «${short(t.title, 36)}»`, d: `от ${agentName(from)}`, det: reason })
+    this.changed()
+    setTimeout(() => !this.room.paused && !this.disposed && this.dispatch(), 250)
+    return true
   }
 
   /** Собрать git diff, список затронутых файлов и число изменённых строк прямо в Node */
@@ -1727,9 +1791,11 @@ ${a.h === 'claude' ? SCOUT_RULE + '\n' : ''}${PERSONA}${a.memo ? `\n\nТвоя �
         : d.text
           ? `\nСводка изменений (${d.files.length} ${plural(d.files.length, 'файл', 'файла', 'файлов')}):\n\`\`\`diff\n${short(d.text, 6000)}\n\`\`\`${riskyGuide}`
           : `${riskyGuide || `\nПрочитай изменённые файлы (${t.files.join(', ') || 'по отчёту'}); если это git-репозиторий, можно git diff.\n`}`
+      const alts = this.workers().filter((w) => w.id !== t.agent && !(t.failedAgents || []).includes(w.id)).map((w) => w.id)
+      const reassignHint = alts.length ? ` или "reassign" (если исполнитель не справился и лучше передать другому: укажи "reassign":"${alts[0]}", доступные: ${alts.join(', ')})` : ''
       return this.leadTurn(
         `${agentName(a)} закончил задачу ${t.id} «${t.title}». Его отчёт: «${t.report || ''}».${tscLine}${diffBlock}Проверь как сеньор на код-ревью. Ответь СТРОГО JSON:
-{"verdict":"ok" или "fix","say":"сообщение исполнителю в чат (1–2 предложения, живо)","fixes":["что исправить"]}`,
+{"verdict":"ok" или "fix"${reassignHint},"say":"сообщение исполнителю в чат (1–2 предложения, живо)","fixes":["что исправить"]}`,
         0,
         'review',
         t,
@@ -1746,10 +1812,11 @@ ${a.h === 'claude' ? SCOUT_RULE + '\n' : ''}${PERSONA}${a.memo ? `\n\nТвоя �
       })
       .join('\n\n')
     const hint = inline ? 'Все изменения уже приложены выше — инструменты не вызывай, проверь сразу.' : riskyGuide.trim()
+    const allWorkers = this.workers().map((w) => w.id).join(', ')
     return this.leadTurn(
       `Сразу ${needLead.length} задачи готовы к проверке:\n\n${blocks}${tscLine}${hint}
-Проверь каждую задачу как сеньор на код-ревью и ответь СТРОГО одним JSON-объектом:
-{"reviews":[{"task":"id задачи","verdict":"ok" или "fix","say":"сообщение исполнителю в чат (1–2 предложения, живо)","fixes":["что исправить"]}]}`,
+Проверь каждую задачу как сеньор на код-ревью и ответь СТРОГО одним JSON-объектом (если исполнитель не справился, можно "verdict":"reassign","reassign":"id из [${allWorkers}]"):
+{"reviews":[{"task":"id задачи","verdict":"ok" или "fix" или "reassign","reassign":"id если reassign","say":"сообщение исполнителю в чат (1–2 предложения, живо)","fixes":["что исправить"]}]}`,
       0,
       'review',
       needLead.map((x) => x.t),
