@@ -145,6 +145,7 @@ export function mountTownView(root: HTMLElement, initial: TownSummary[], deps: T
     nick: deps.nick,
     loadHq: deps.onLoadHq,
     saveHq: deps.onSaveHq,
+    loadRoom: deps.onLoadRoom,
     sendToRoom: deps.onSendToRoom,
     listFiles: deps.onListFiles,
     openFriends: deps.onOpenFriends,

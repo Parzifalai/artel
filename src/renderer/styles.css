@@ -1571,6 +1571,7 @@ body.side-off .town-side-btn{display:inline-flex}
 .town-fn-checks li.done span{text-decoration:line-through;color:var(--t3)}
 .town-fn-gal{display:flex;gap:8px;flex-wrap:wrap}
 .town-fn-imgbtn{width:110px;height:78px;border-radius:8px;overflow:hidden;border:1px solid var(--hair);cursor:pointer;padding:0}
+.town-fn-imgbtn.sm{width:64px;height:48px}
 .town-fn-imgbtn img{width:100%;height:100%;object-fit:cover;display:block}
 .town-fn-reps{display:flex;flex-direction:column;gap:4px;padding-top:6px;border-top:1px solid var(--hair);font-size:12.5px;color:var(--t2)}
 .town-fn-reps b{color:var(--t1);font-weight:500}

@@ -1,41 +1,37 @@
-// «Главный офис» в Городе: доска задач (как в Jira) и заметки для друга по проектам (не попадают в чаты агентов).
+// «Главный офис» в Городе:
+// 1. «Задачи» — доска задач для друга (как в Jira: 4 колонки, фото/файлы/чек-листы/ссылки/ответы, не попадает в чаты агентов).
+// 2. «Чат с другом» — переписка с другом напрямую (по умолчанию @ник, без агентов).
+import type { Room } from '../../shared/types'
 import type { TownSummary } from './view'
 
 export interface HqTask {
   id: string
   title: string
-  desc: string
+  desc?: string
   status: 'todo' | 'in_progress' | 'review' | 'done'
   priority: 'low' | 'med' | 'high'
-  assignee: string
-  roomId?: string
-  created: number
-}
-export interface HqNote {
-  id: string
-  by: string
+  by?: string
   roomId?: string
   roomTitle?: string
-  text: string
-  status?: 'open' | 'wip' | 'done'
   images?: string[]
   files?: string[]
   links?: string[]
   checks?: { text: string; done: boolean }[]
   snapshot?: string
   replies?: { by: string; text: string; time: string }[]
-  time: string
-  at: number
+  time?: string
+  created: number
 }
 export interface HqData {
   tasks: HqTask[]
-  notes: HqNote[]
+  notes?: unknown[]
 }
 
 export interface HqDeps {
   nick: () => string
   loadHq: () => Promise<HqData>
   saveHq: (data: HqData) => Promise<boolean>
+  loadRoom: (id: string) => Promise<Room | null>
   sendToRoom: (roomId: string, text: string, interrupt?: boolean) => Promise<unknown>
   listFiles: (roomId: string) => Promise<string[]>
   openFriends: () => void
@@ -57,7 +53,6 @@ const COLS: [HqTask['status'], string][] = [
   ['done', 'Готово']
 ]
 const PRIO_LABEL: Record<HqTask['priority'], string> = { low: 'низкий', med: 'средний', high: 'срочный' }
-const NOTE_ST: Record<'open' | 'wip' | 'done', string> = { open: 'ждёт друга', wip: 'в работе', done: 'готово' }
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
 
 function shrinkImage(file: Blob): Promise<string> {
@@ -91,25 +86,37 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
   let openState = false
   let tab: 'board' | 'chat' = 'board'
   let rooms: TownSummary[] = []
-  let data: HqData = { tasks: [], notes: [] }
+  let data: HqData = { tasks: [] }
   let loaded = false
+
+  // состояние доски задач (только для друга, не попадает к агентам)
   let roomFilter = ''
-  let noteProject = '' // фильтр и целевой проект для заметок другу ('' = все)
-  let draftText = ''
+  let draftTitle = ''
+  let draftDesc = ''
+  let draftPrio: HqTask['priority'] = 'med'
+  let draftRoomId = ''
   let draftImgs: string[] = []
   let draftFiles: string[] = []
   let draftLinks: string[] = []
   let draftChecksRaw = ''
   let draftSnapshot = ''
+  let showExtra = false
   let showChecksBox = false
   let showLinkBox = false
   let filePickerList: string[] | null = null
   let lightboxImg: string | null = null
+  let openTaskId: string | null = null
+
+  // состояние чата с другом
+  let chatTarget = ''
+  let privateOnly = true
+  let chatRoom: Room | null = null
 
   const save = () => void deps.saveHq(data)
   const teamRooms = () => rooms.filter((r) => !r.archived && !r.dm)
+  const sharedRooms = () => rooms.filter((r) => !r.archived && !r.dm && r.shared)
 
-  function friendNickFor(r: TownSummary): string {
+  function friendNickFor(r: TownSummary | Room): string {
     if (!r.shared) return ''
     if (r.shared.role === 'guest') return r.shared.host || ''
     const me = deps.nick()
@@ -117,94 +124,27 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
     return peer?.nick || ''
   }
 
+  async function refreshChat() {
+    if (!chatTarget) {
+      chatRoom = null
+      return
+    }
+    chatRoom = await deps.loadRoom(chatTarget)
+  }
+
   function render() {
     if (!openState) return
     const teams = teamRooms()
-    const assignees = new Set<string>(['Староста', 'Claude Code', 'Codex', 'Antigravity', 'DeepSeek'])
-    for (const r of teams) {
-      const fn = friendNickFor(r)
-      if (fn) assignees.add(fn)
-    }
+    const shared = sharedRooms()
 
     const boardHtml = () => {
       const filtered = roomFilter ? data.tasks.filter((t) => t.roomId === roomFilter) : data.tasks
-      return `
-        <form class="town-hq-form" id="hqAddForm">
-          <input class="town-hq-in grow" name="title" placeholder="Новая задача…" required maxlength="140">
-          <select class="town-hq-sel" name="priority" title="Приоритет">
-            <option value="med">средний</option>
-            <option value="high">срочный</option>
-            <option value="low">низкий</option>
-          </select>
-          <select class="town-hq-sel" name="assignee" title="Исполнитель">
-            ${[...assignees].map((a) => `<option value="${esc(a)}">${esc(a)}</option>`).join('')}
-          </select>
-          <select class="town-hq-sel" name="roomId" title="Проект">
-            <option value="">без проекта</option>
-            ${teams.map((r) => `<option value="${esc(r.id)}" ${roomFilter === r.id ? 'selected' : ''}>${esc(r.title)}</option>`).join('')}
-          </select>
-          <button type="submit" class="town-btn pri">Добавить</button>
-        </form>
-        <div class="town-hq-subbar">
-          <div class="town-hq-filter">
-            <span>Проект:</span>
-            <select class="town-hq-sel sm" id="hqRoomFilter">
-              <option value="">все (${data.tasks.length})</option>
-              ${teams.map((r) => `<option value="${esc(r.id)}" ${roomFilter === r.id ? 'selected' : ''}>${esc(r.title)}</option>`).join('')}
-            </select>
-          </div>
-        </div>
-        <div class="town-hq-cols">
-          ${COLS.map(([colId, colName], ci) => {
-            const list = filtered.filter((t) => t.status === colId)
-            return `<div class="town-hq-col">
-              <div class="town-hq-col-h"><b>${colName}</b><span>${list.length}</span></div>
-              <div class="town-hq-col-b">
-                ${list
-                  .map((t) => {
-                    const rm = t.roomId ? teams.find((x) => x.id === t.roomId) : null
-                    return `<article class="town-hq-task" data-tid="${esc(t.id)}">
-                      <div class="town-hq-task-top">
-                        <span class="town-hq-prio ${t.priority}">${PRIO_LABEL[t.priority]}</span>
-                        <button type="button" class="town-hq-x" data-tdel="${esc(t.id)}" title="Удалить">×</button>
-                      </div>
-                      <div class="town-hq-task-t">${esc(t.title)}</div>
-                      ${t.desc ? `<div class="town-hq-task-d">${esc(t.desc)}</div>` : ''}
-                      <div class="town-hq-task-meta">
-                        <span>${esc(t.assignee)}</span>
-                        ${rm ? `<span>· ${esc(rm.title)}</span>` : ''}
-                      </div>
-                      <div class="town-hq-task-acts">
-                        ${ci > 0 ? `<button type="button" class="town-hq-mini" data-tmove="${esc(t.id)}:${COLS[ci - 1][0]}" title="Левее">←</button>` : ''}
-                        ${ci < COLS.length - 1 ? `<button type="button" class="town-hq-mini" data-tmove="${esc(t.id)}:${COLS[ci + 1][0]}" title="Правее">→</button>` : ''}
-                        ${rm && colId !== 'done' ? `<button type="button" class="town-hq-mini acc" data-tsend="${esc(t.id)}">В работу</button>` : ''}
-                      </div>
-                    </article>`
-                  })
-                  .join('')}
-              </div>
-            </div>`
-          }).join('')}
-        </div>`
-    }
-
-    const handoffHtml = () => {
-      const notes = (noteProject ? data.notes.filter((n) => n.roomId === noteProject) : data.notes).slice().sort((a, b) => b.at - a.at)
       const draftAttachHtml =
         draftImgs.length || draftFiles.length || draftLinks.length || draftSnapshot
           ? `<div class="town-fn-att">
-              ${draftImgs
-                .map(
-                  (src, idx) =>
-                    `<span class="town-fn-thumb"><img src="${src}" alt=""><button type="button" data-rmimg="${idx}" title="Убрать">×</button></span>`
-                )
-                .join('')}
-              ${draftFiles
-                .map((f, idx) => `<span class="town-fn-chip">${esc(f)}<button type="button" data-rmfile="${idx}">×</button></span>`)
-                .join('')}
-              ${draftLinks
-                .map((u, idx) => `<span class="town-fn-chip link">${esc(u.replace(/^https?:\/\//, '').slice(0, 36))}<button type="button" data-rmlink="${idx}">×</button></span>`)
-                .join('')}
+              ${draftImgs.map((src, idx) => `<span class="town-fn-thumb"><img src="${src}" alt=""><button type="button" data-rmimg="${idx}" title="Убрать">×</button></span>`).join('')}
+              ${draftFiles.map((f, idx) => `<span class="town-fn-chip">${esc(f)}<button type="button" data-rmfile="${idx}">×</button></span>`).join('')}
+              ${draftLinks.map((u, idx) => `<span class="town-fn-chip link">${esc(u.replace(/^https?:\/\//, '').slice(0, 36))}<button type="button" data-rmlink="${idx}">×</button></span>`).join('')}
               ${draftSnapshot ? `<span class="town-fn-chip snap">${esc(draftSnapshot)}<button type="button" data-rmsnap="1">×</button></span>` : ''}
             </div>`
           : ''
@@ -221,133 +161,198 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
         : ''
 
       return `
-        <div class="town-hq-chat-top">
-          <div class="town-hq-chans">
-            <button type="button" class="town-hq-chan ${!noteProject ? 'on' : ''}" data-nproj="">Все проекты</button>
-            ${teams
-              .map(
-                (r) =>
-                  `<button type="button" class="town-hq-chan ${noteProject === r.id ? 'on' : ''}" data-nproj="${esc(r.id)}">${esc(r.title)}</button>`
-              )
-              .join('')}
+        <form class="town-fn-compose" id="hqAddForm">
+          <div class="town-hq-form">
+            <input class="town-hq-in grow" id="hqTitleIn" name="title" value="${esc(draftTitle)}" placeholder="Задача для друга (Ctrl+V — прикрепить фото)…" required maxlength="140">
+            <select class="town-hq-sel" id="hqPrioSel" name="priority" title="Приоритет">
+              <option value="med" ${draftPrio === 'med' ? 'selected' : ''}>средний</option>
+              <option value="high" ${draftPrio === 'high' ? 'selected' : ''}>срочный</option>
+              <option value="low" ${draftPrio === 'low' ? 'selected' : ''}>низкий</option>
+            </select>
+            <select class="town-hq-sel" id="hqRoomSel" name="roomId" title="Проект">
+              <option value="">без проекта</option>
+              ${teams.map((r) => `<option value="${esc(r.id)}" ${(draftRoomId || roomFilter) === r.id ? 'selected' : ''}>${esc(r.title)}</option>`).join('')}
+            </select>
+            <button type="submit" class="town-btn pri">Добавить</button>
           </div>
-          <button type="button" class="town-btn" data-hact="friends">Друзья</button>
-        </div>
-
-        <form class="town-fn-compose" id="hqNoteForm">
-          <textarea class="town-fn-ta" id="hqNoteTa" name="text" rows="2" placeholder="Заметка для друга (не попадает в чат агентов; можно вставить фото Ctrl+V)…">${esc(draftText)}</textarea>
+          ${showExtra ? `<textarea class="town-fn-ta sm" id="hqDescIn" rows="2" placeholder="Подробности…">${esc(draftDesc)}</textarea>` : ''}
           ${draftAttachHtml}
-          ${
-            showChecksBox
-              ? `<textarea class="town-fn-ta sm" id="hqChecksIn" rows="2" placeholder="Чек-лист для друга (каждый пункт с новой строки)…">${esc(draftChecksRaw)}</textarea>`
-              : ''
-          }
-          ${
-            showLinkBox
-              ? `<div class="town-fn-lrow"><input class="town-hq-in grow" id="hqLinkIn" placeholder="https://…"><button type="button" class="town-btn" data-fnact="addLink">Прикрепить</button></div>`
-              : ''
-          }
+          ${showChecksBox ? `<textarea class="town-fn-ta sm" id="hqChecksIn" rows="2" placeholder="Чек-лист (каждый пункт с новой строки)…">${esc(draftChecksRaw)}</textarea>` : ''}
+          ${showLinkBox ? `<div class="town-fn-lrow"><input class="town-hq-in grow" id="hqLinkIn" placeholder="https://…"><button type="button" class="town-btn" data-fnact="addLink">Прикрепить</button></div>` : ''}
           ${filePickerHtml}
           <div class="town-fn-bar">
             <input type="file" id="hqFileIn" accept="image/*" multiple class="hidden">
+            <button type="button" class="town-hq-mini ${showExtra ? 'acc' : ''}" data-fnact="desc">+ Описание</button>
             <button type="button" class="town-hq-mini" data-fnact="photo">+ Фото</button>
-            <button type="button" class="town-hq-mini" data-fnact="files" ${!noteProject && !teams.length ? 'disabled' : ''}>+ Файл</button>
+            <button type="button" class="town-hq-mini" data-fnact="files" ${!teams.length ? 'disabled' : ''}>+ Файл</button>
             <button type="button" class="town-hq-mini ${showChecksBox ? 'acc' : ''}" data-fnact="checks">+ Чек-лист</button>
             <button type="button" class="town-hq-mini ${showLinkBox ? 'acc' : ''}" data-fnact="link">+ Ссылка</button>
             <button type="button" class="town-hq-mini" data-fnact="snap">+ Срез проекта</button>
-            <select class="town-hq-sel sm town-fn-psel" id="hqNoteProjSel" title="Проект заметки">
-              <option value="">общая</option>
-              ${teams.map((r) => `<option value="${esc(r.id)}" ${noteProject === r.id ? 'selected' : ''}>${esc(r.title)}</option>`).join('')}
-            </select>
-            <button type="submit" class="town-btn pri">Оставить другу</button>
+            <div class="town-hq-filter town-fn-psel">
+              <span>Проект:</span>
+              <select class="town-hq-sel sm" id="hqRoomFilter">
+                <option value="">все (${data.tasks.length})</option>
+                ${teams.map((r) => `<option value="${esc(r.id)}" ${roomFilter === r.id ? 'selected' : ''}>${esc(r.title)}</option>`).join('')}
+              </select>
+            </div>
           </div>
         </form>
 
-        <div class="town-fn-list">
-          ${
-            notes.length
-              ? notes
-                  .map((n) => {
-                    const st = n.status || 'open'
-                    const nextSt = st === 'open' ? 'wip' : st === 'wip' ? 'done' : 'open'
-                    const rm = n.roomId ? teams.find((x) => x.id === n.roomId) : null
-                    const pLabel = rm?.title || n.roomTitle || ''
-                    return `<article class="town-fn-card ${st}" data-nid="${esc(n.id)}">
-                      <div class="town-fn-ch">
-                        <span class="town-fn-who"><b>${esc(n.by)}</b> · ${esc(n.time)}${pLabel ? ` · <em>${esc(pLabel)}</em>` : ''}</span>
-                        <div class="town-fn-cacts">
-                          <button type="button" class="town-fn-st ${st}" data-nst="${esc(n.id)}:${nextSt}" title="Сменить статус">${NOTE_ST[st]}</button>
-                          <button type="button" class="town-hq-x" data-ndel="${esc(n.id)}" title="Удалить">×</button>
-                        </div>
+        <div class="town-hq-cols">
+          ${COLS.map(([colId, colName], ci) => {
+            const list = filtered.filter((t) => t.status === colId)
+            return `<div class="town-hq-col">
+              <div class="town-hq-col-h"><b>${colName}</b><span>${list.length}</span></div>
+              <div class="town-hq-col-b">
+                ${list
+                  .map((t) => {
+                    const rm = t.roomId ? teams.find((x) => x.id === t.roomId) : null
+                    const pTitle = rm?.title || t.roomTitle || ''
+                    const expanded = openTaskId === t.id
+                    const doneChk = (t.checks || []).filter((c) => c.done).length
+                    const hasExtra = !!(t.desc || t.images?.length || t.files?.length || t.links?.length || t.checks?.length || t.snapshot || t.replies?.length)
+                    return `<article class="town-hq-task" data-tid="${esc(t.id)}">
+                      <div class="town-hq-task-top">
+                        <span class="town-hq-prio ${t.priority}">${PRIO_LABEL[t.priority]}</span>
+                        <button type="button" class="town-hq-x" data-tdel="${esc(t.id)}" title="Удалить">×</button>
                       </div>
-                      ${n.text ? `<div class="town-fn-body">${esc(n.text)}</div>` : ''}
-                      ${n.snapshot ? `<div class="town-fn-snap">${esc(n.snapshot)}</div>` : ''}
+                      <div class="town-hq-task-t" data-topen="${esc(t.id)}">${esc(t.title)}</div>
+                      ${t.desc ? `<div class="town-hq-task-d">${esc(t.desc)}</div>` : ''}
+                      ${t.snapshot ? `<div class="town-fn-snap">${esc(t.snapshot)}</div>` : ''}
+                      <div class="town-hq-task-meta">
+                        ${t.by ? `<span>${esc(t.by)}</span>` : ''}
+                        ${pTitle ? `<span>· ${esc(pTitle)}</span>` : ''}
+                        ${t.checks?.length ? `<span>· ${doneChk}/${t.checks.length}</span>` : ''}
+                        ${t.images?.length ? `<span>· фото ${t.images.length}</span>` : ''}
+                      </div>
                       ${
-                        n.checks?.length
-                          ? `<ul class="town-fn-checks">${n.checks
+                        t.checks?.length
+                          ? `<ul class="town-fn-checks">${t.checks
                               .map(
-                                (c, ci) =>
-                                  `<li class="${c.done ? 'done' : ''}"><label><input type="checkbox" data-nchk="${esc(n.id)}:${ci}" ${c.done ? 'checked' : ''}><span>${esc(c.text)}</span></label></li>`
+                                (c, cIdx) =>
+                                  `<li class="${c.done ? 'done' : ''}"><label><input type="checkbox" data-tchk="${esc(t.id)}:${cIdx}" ${c.done ? 'checked' : ''}><span>${esc(c.text)}</span></label></li>`
                               )
                               .join('')}</ul>`
                           : ''
                       }
                       ${
-                        n.files?.length || n.links?.length
+                        t.files?.length || t.links?.length
                           ? `<div class="town-fn-chips">
-                              ${(n.files || []).map((f) => `<span class="town-fn-chip">${esc(f)}</span>`).join('')}
-                              ${(n.links || []).map((u) => `<a class="town-fn-chip link" href="${esc(u)}" target="_blank" rel="noreferrer">${esc(u.replace(/^https?:\/\//, '').slice(0, 40))}</a>`).join('')}
+                              ${(t.files || []).map((f) => `<span class="town-fn-chip">${esc(f)}</span>`).join('')}
+                              ${(t.links || []).map((u) => `<a class="town-fn-chip link" href="${esc(u)}" target="_blank" rel="noreferrer">${esc(u.replace(/^https?:\/\//, '').slice(0, 32))}</a>`).join('')}
                             </div>`
                           : ''
                       }
                       ${
-                        n.images?.length
-                          ? `<div class="town-fn-gal">${n.images
-                              .map((src) => `<button type="button" class="town-fn-imgbtn" data-lb="${esc(src)}"><img src="${src}" alt=""></button>`)
+                        t.images?.length
+                          ? `<div class="town-fn-gal">${t.images
+                              .map((src) => `<button type="button" class="town-fn-imgbtn sm" data-lb="${esc(src)}"><img src="${src}" alt=""></button>`)
                               .join('')}</div>`
                           : ''
                       }
                       ${
-                        n.replies?.length
-                          ? `<div class="town-fn-reps">${n.replies
+                        expanded && t.replies?.length
+                          ? `<div class="town-fn-reps">${t.replies
                               .map((rp) => `<div><b>${esc(rp.by)}</b> <span>${esc(rp.text)}</span> <time>${esc(rp.time)}</time></div>`)
                               .join('')}</div>`
                           : ''
                       }
-                      <form class="town-fn-repform" data-nrep="${esc(n.id)}">
-                        <input class="town-hq-in grow sm" name="rep" placeholder="Ответить по заметке…">
-                        <button type="submit" class="town-hq-mini">Ответить</button>
-                      </form>
+                      ${
+                        expanded
+                          ? `<form class="town-fn-repform" data-trep="${esc(t.id)}">
+                              <input class="town-hq-in grow sm" name="rep" placeholder="Комментарий…">
+                              <button type="submit" class="town-hq-mini">Ок</button>
+                            </form>`
+                          : ''
+                      }
+                      <div class="town-hq-task-acts">
+                        ${ci > 0 ? `<button type="button" class="town-hq-mini" data-tmove="${esc(t.id)}:${COLS[ci - 1][0]}" title="Левее">←</button>` : ''}
+                        ${ci < COLS.length - 1 ? `<button type="button" class="town-hq-mini" data-tmove="${esc(t.id)}:${COLS[ci + 1][0]}" title="Правее">→</button>` : ''}
+                        <button type="button" class="town-hq-mini" data-topen="${esc(t.id)}">${expanded ? 'Свернуть' : t.replies?.length ? `Комм. (${t.replies.length})` : hasExtra ? 'Комм.' : 'Комм.'}</button>
+                      </div>
                     </article>`
                   })
-                  .join('')
-              : '<div class="town-hq-empty">Заметок для друга пока нет</div>'
-          }
+                  .join('')}
+              </div>
+            </div>`
+          }).join('')}
         </div>`
     }
 
-    const openNotes = data.notes.filter((n) => (n.status || 'open') !== 'done').length
+    const chatHtml = () => {
+      const activeShared = chatTarget ? shared.find((r) => r.id === chatTarget) : null
+      const fNick = activeShared ? friendNickFor(activeShared) : ''
+      const msgsHtml = activeShared
+        ? (chatRoom?.msgs || [])
+            .filter((m) => m.t === 'me' || m.t === 'm')
+            .slice(-30)
+            .map((m) => {
+              const isMine = m.t === 'me' && (!m.by || m.by === deps.nick())
+              const who = m.t === 'me' ? m.by || deps.nick() : chatRoom?.agents[m.a || '']?.h || 'Агент'
+              return `<div class="town-hq-msg ${isMine ? 'mine' : ''}">
+                <div class="town-hq-msg-h"><b>${esc(who)}</b><time>${esc(m.time || '')}</time></div>
+                <div class="town-hq-msg-b">${esc(m.h)}</div>
+              </div>`
+            })
+            .join('') || '<div class="town-hq-empty">Нет сообщений</div>'
+        : '<div class="town-hq-empty">Нет общих чатов с друзьями. Нажми «Пригласить друга», чтобы подключиться</div>'
+
+      return `
+        <div class="town-hq-chat-top">
+          <div class="town-hq-chans">
+            ${shared
+              .map(
+                (r) =>
+                  `<button type="button" class="town-hq-chan ${chatTarget === r.id ? 'on' : ''}" data-hchan="${esc(r.id)}">${esc(friendNickFor(r) || r.title)} <span>${esc(r.title)}</span></button>`
+              )
+              .join('')}
+          </div>
+          <button type="button" class="town-btn" data-hact="friends">Пригласить друга</button>
+        </div>
+        <div class="town-hq-msgs" id="hqMsgs">${msgsHtml}</div>
+        ${
+          activeShared
+            ? `<form class="town-hq-cform" id="hqChatForm">
+                ${
+                  fNick
+                    ? `<label class="town-hq-priv"><input type="checkbox" id="hqPriv" ${privateOnly ? 'checked' : ''}><span>лично @${esc(fNick)} (без агентов)</span></label>`
+                    : ''
+                }
+                <div class="town-hq-crow">
+                  <input class="town-hq-in grow" name="text" placeholder="${fNick && privateOnly ? `Написать @${esc(fNick)}…` : `Написать в «${esc(activeShared.title)}»…`}" required>
+                  <button type="submit" class="town-btn pri">Отправить</button>
+                </div>
+              </form>`
+            : ''
+        }`
+    }
+
     modal.innerHTML = `<div class="town-hq-panel" role="dialog" aria-modal="true" aria-label="Главный офис">
       <header class="town-hq-head">
         <h2>Главный офис</h2>
         <div class="town-seg">
           <button type="button" data-htab="board" class="${tab === 'board' ? 'on' : ''}">Задачи (${data.tasks.length})</button>
-          <button type="button" data-htab="chat" class="${tab === 'chat' ? 'on' : ''}">Для друга${openNotes ? ` (${openNotes})` : ''}</button>
+          <button type="button" data-htab="chat" class="${tab === 'chat' ? 'on' : ''}">Чат с другом${shared.length ? ` (${shared.length})` : ''}</button>
         </div>
         <button type="button" class="town-hq-close" data-hact="close" aria-label="Закрыть">×</button>
       </header>
-      <div class="town-hq-body">${tab === 'board' ? boardHtml() : handoffHtml()}</div>
-      ${
-        lightboxImg
-          ? `<div class="town-fn-lb" data-fnact="closeLb"><img src="${lightboxImg}" alt=""></div>`
-          : ''
-      }
+      <div class="town-hq-body">${tab === 'board' ? boardHtml() : chatHtml()}</div>
+      ${lightboxImg ? `<div class="town-fn-lb" data-fnact="closeLb"><img src="${lightboxImg}" alt=""></div>` : ''}
     </div>`
+
+    const msgBox = modal.querySelector<HTMLElement>('#hqMsgs')
+    if (msgBox) msgBox.scrollTop = msgBox.scrollHeight
   }
 
   const syncDraftFields = () => {
-    const ta = modal.querySelector<HTMLTextAreaElement>('#hqNoteTa')
-    if (ta) draftText = ta.value
+    const ti = modal.querySelector<HTMLInputElement>('#hqTitleIn')
+    if (ti) draftTitle = ti.value
+    const de = modal.querySelector<HTMLTextAreaElement>('#hqDescIn')
+    if (de) draftDesc = de.value
+    const pr = modal.querySelector<HTMLSelectElement>('#hqPrioSel')
+    if (pr) draftPrio = pr.value as HqTask['priority']
+    const rm = modal.querySelector<HTMLSelectElement>('#hqRoomSel')
+    if (rm) draftRoomId = rm.value
     const ck = modal.querySelector<HTMLTextAreaElement>('#hqChecksIn')
     if (ck) draftChecksRaw = ck.value
   }
@@ -355,7 +360,7 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
   const onClick = async (e: MouseEvent) => {
     if (e.target === modal) return close()
     const el = (e.target as HTMLElement).closest<HTMLElement>(
-      '[data-htab],[data-hact],[data-nproj],[data-tdel],[data-tmove],[data-tsend],[data-fnact],[data-rmimg],[data-rmfile],[data-rmlink],[data-rmsnap],[data-addfile],[data-nst],[data-ndel],[data-lb]'
+      '[data-htab],[data-hact],[data-hchan],[data-tdel],[data-tmove],[data-topen],[data-fnact],[data-rmimg],[data-rmfile],[data-rmlink],[data-rmsnap],[data-addfile],[data-lb]'
     )
     if (!el) return
     if (el.dataset.hact === 'close') return close()
@@ -367,12 +372,15 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
     if (el.dataset.htab) {
       syncDraftFields()
       tab = el.dataset.htab as 'board' | 'chat'
+      if (tab === 'chat') {
+        if (!chatTarget && sharedRooms().length) chatTarget = sharedRooms()[0].id
+        await refreshChat()
+      }
       return render()
     }
-    if (el.dataset.nproj !== undefined) {
-      syncDraftFields()
-      noteProject = el.dataset.nproj
-      filePickerList = null
+    if (el.dataset.hchan !== undefined) {
+      chatTarget = el.dataset.hchan
+      await refreshChat()
       return render()
     }
     if (el.dataset.tdel) {
@@ -390,30 +398,17 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
       }
       return
     }
-    if (el.dataset.tsend) {
-      const t = data.tasks.find((x) => x.id === el.dataset.tsend)
-      if (!t || !t.roomId) return
-      const mention =
-        t.assignee === 'Claude Code'
-          ? '@claude '
-          : t.assignee === 'Codex'
-            ? '@codex '
-            : t.assignee === 'Antigravity'
-              ? '@ag '
-              : t.assignee === 'DeepSeek'
-                ? '@ds '
-                : ''
-      await deps.sendToRoom(t.roomId, `${mention}Задача из Главного офиса: ${t.title}${t.desc ? '\n' + t.desc : ''}`, false)
-      t.status = 'in_progress'
-      save()
-      deps.onToast('Задача отправлена в мастерскую')
-      render()
-      return
+    if (el.dataset.topen) {
+      openTaskId = openTaskId === el.dataset.topen ? null : el.dataset.topen
+      return render()
     }
     if (el.dataset.fnact) {
       syncDraftFields()
       const act = el.dataset.fnact
-      if (act === 'photo') modal.querySelector<HTMLInputElement>('#hqFileIn')?.click()
+      if (act === 'desc') {
+        showExtra = !showExtra
+        render()
+      } else if (act === 'photo') modal.querySelector<HTMLInputElement>('#hqFileIn')?.click()
       else if (act === 'checks') {
         showChecksBox = !showChecksBox
         render()
@@ -429,7 +424,7 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
           render()
         } else deps.onToast('Ссылка должна начинаться с http:// или https://')
       } else if (act === 'files') {
-        const targetId = noteProject || teamRooms()[0]?.id
+        const targetId = draftRoomId || roomFilter || teamRooms()[0]?.id
         if (!targetId) return
         filePickerList = await deps.listFiles(targetId).catch(() => [])
         render()
@@ -437,7 +432,7 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
         filePickerList = null
         render()
       } else if (act === 'snap') {
-        const rm = teamRooms().find((r) => r.id === (noteProject || teamRooms()[0]?.id))
+        const rm = teamRooms().find((r) => r.id === (draftRoomId || roomFilter || teamRooms()[0]?.id))
         if (!rm) return
         const workN = Object.values(rm.agents || {}).filter((a) => a.status === 'work').length
         const pl = rm.plan ? `план ${rm.plan.done}/${rm.plan.total}` : 'без плана'
@@ -474,21 +469,6 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
       draftSnapshot = ''
       return render()
     }
-    if (el.dataset.nst) {
-      const [id, st] = el.dataset.nst.split(':')
-      const n = data.notes.find((x) => x.id === id)
-      if (n) {
-        n.status = st as HqNote['status']
-        save()
-        render()
-      }
-      return
-    }
-    if (el.dataset.ndel) {
-      data.notes = data.notes.filter((x) => x.id !== el.dataset.ndel)
-      save()
-      return render()
-    }
     if (el.dataset.lb) {
       lightboxImg = el.dataset.lb
       return render()
@@ -498,11 +478,11 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
   const onChange = async (e: Event) => {
     const t = e.target as HTMLElement
     if (t.id === 'hqRoomFilter') {
+      syncDraftFields()
       roomFilter = (t as HTMLSelectElement).value
       render()
-    } else if (t.id === 'hqNoteProjSel') {
-      syncDraftFields()
-      noteProject = (t as HTMLSelectElement).value
+    } else if (t.id === 'hqPriv') {
+      privateOnly = (t as HTMLInputElement).checked
       render()
     } else if (t.id === 'hqFileIn') {
       syncDraftFields()
@@ -513,10 +493,10 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
         } catch {}
       }
       render()
-    } else if (t.dataset.nchk) {
-      const [id, ci] = t.dataset.nchk.split(':')
-      const n = data.notes.find((x) => x.id === id)
-      const item = n?.checks?.[Number(ci)]
+    } else if (t.dataset.tchk) {
+      const [id, ci] = t.dataset.tchk.split(':')
+      const task = data.tasks.find((x) => x.id === id)
+      const item = task?.checks?.[Number(ci)]
       if (item) {
         item.done = (t as HTMLInputElement).checked
         save()
@@ -526,7 +506,7 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
   }
 
   const onPaste = async (e: ClipboardEvent) => {
-    if (!openState || tab !== 'chat') return
+    if (!openState || tab !== 'board') return
     const items = [...(e.clipboardData?.items || [])].filter((i) => i.type.startsWith('image/'))
     if (!items.length) return
     e.preventDefault()
@@ -546,71 +526,68 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
     const form = e.target as HTMLFormElement
     if (form.id === 'hqAddForm') {
       e.preventDefault()
-      const fd = new FormData(form)
-      const title = String(fd.get('title') || '').trim()
-      if (!title) return
-      data.tasks.unshift({
-        id: 'hq_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
-        title,
-        desc: '',
-        status: 'todo',
-        priority: (fd.get('priority') as HqTask['priority']) || 'med',
-        assignee: String(fd.get('assignee') || 'Староста'),
-        roomId: String(fd.get('roomId') || '') || undefined,
-        created: Date.now()
-      })
-      save()
-      render()
-    } else if (form.id === 'hqNoteForm') {
-      e.preventDefault()
       syncDraftFields()
-      const text = draftText.trim()
+      const title = draftTitle.trim()
+      if (!title) return
       const checks = draftChecksRaw
         .split('\n')
         .map((s) => s.trim())
         .filter(Boolean)
         .map((s) => ({ text: s, done: false }))
-      if (!text && !draftImgs.length && !draftFiles.length && !checks.length && !draftLinks.length) return
-      const targetId = noteProject || undefined
+      const targetId = draftRoomId || roomFilter || undefined
       const rm = targetId ? teamRooms().find((r) => r.id === targetId) : undefined
-      const now = new Date()
-      data.notes.unshift({
-        id: 'n_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 4),
+      data.tasks.unshift({
+        id: 'hq_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+        title,
+        desc: draftDesc.trim() || undefined,
+        status: 'todo',
+        priority: draftPrio,
         by: deps.nick(),
         roomId: targetId,
         roomTitle: rm?.title,
-        text,
-        status: 'open',
         images: draftImgs.length ? [...draftImgs] : undefined,
         files: draftFiles.length ? [...draftFiles] : undefined,
         links: draftLinks.length ? [...draftLinks] : undefined,
         checks: checks.length ? checks : undefined,
         snapshot: draftSnapshot || undefined,
         replies: [],
-        time: now.toTimeString().slice(0, 5),
-        at: Date.now()
+        time: new Date().toTimeString().slice(0, 5),
+        created: Date.now()
       })
-      draftText = ''
+      draftTitle = ''
+      draftDesc = ''
       draftImgs = []
       draftFiles = []
       draftLinks = []
       draftChecksRaw = ''
       draftSnapshot = ''
+      showExtra = false
       showChecksBox = false
       showLinkBox = false
       filePickerList = null
       save()
-      deps.onToast('Заметка сохранена для друга')
+      deps.onToast('Задача добавлена для друга')
       render()
-    } else if (form.dataset.nrep) {
+    } else if (form.dataset.trep) {
       e.preventDefault()
       const inp = form.querySelector<HTMLInputElement>('input[name="rep"]')
       const text = (inp?.value || '').trim()
       if (!text) return
-      const n = data.notes.find((x) => x.id === form.dataset.nrep)
-      if (!n) return
-      ;(n.replies ||= []).push({ by: deps.nick(), text, time: new Date().toTimeString().slice(0, 5) })
+      const t = data.tasks.find((x) => x.id === form.dataset.trep)
+      if (!t) return
+      ;(t.replies ||= []).push({ by: deps.nick(), text, time: new Date().toTimeString().slice(0, 5) })
       save()
+      render()
+    } else if (form.id === 'hqChatForm') {
+      e.preventDefault()
+      const fd = new FormData(form)
+      const raw = String(fd.get('text') || '').trim()
+      if (!raw || !chatTarget) return
+      const activeShared = sharedRooms().find((r) => r.id === chatTarget)
+      const fNick = activeShared ? friendNickFor(activeShared) : ''
+      const text = privateOnly && fNick && !raw.startsWith('@') ? `@${fNick} ${raw}` : raw
+      await deps.sendToRoom(chatTarget, text, false)
+      await refreshChat()
       render()
     }
   }
@@ -638,8 +615,12 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
     modal.classList.remove('hidden')
     if (!loaded) {
       const d = await deps.loadHq()
-      if (d && Array.isArray(d.tasks)) data = { tasks: d.tasks, notes: Array.isArray(d.notes) ? d.notes : [] }
+      if (d && Array.isArray(d.tasks)) data = { tasks: d.tasks }
       loaded = true
+    }
+    if (tab === 'chat') {
+      if (!chatTarget && sharedRooms().length) chatTarget = sharedRooms()[0].id
+      await refreshChat()
     }
     render()
   }
@@ -656,7 +637,8 @@ export function mountHQ(container: HTMLElement, deps: HqDeps): HqController {
     isOpen: () => openState,
     updateRooms(next: TownSummary[]) {
       rooms = next
-      if (openState) render()
+      if (openState && tab === 'chat' && chatTarget) void refreshChat().then(() => render())
+      else if (openState) render()
     },
     destroy() {
       modal.removeEventListener('click', onClick)
