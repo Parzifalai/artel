@@ -3,6 +3,7 @@ import './styles.css'
 import type { Agent, Env, GraphData, GraphNode, Limits, MobileStatus, Msg, Pending, RawLine, Room, Skill } from '../shared/types'
 import { Backdrop, FinishWave, drawThumb, migrateTheme, THEMES } from './bg'
 import type { GraphViewer } from './graph'
+import type { TownController } from './town/view'
 import { OceanEngine } from './ocean/engine'
 
 declare global {
@@ -11,7 +12,9 @@ declare global {
   }
 }
 const api = window.artel
-type Summary = Pick<Room, 'id' | 'title' | 'cwd' | 'dm' | 'updated' | 'phase' | 'paused' | 'members' | 'agents' | 'shared' | 'group' | 'archived'>
+type Summary = Pick<Room, 'id' | 'title' | 'cwd' | 'dm' | 'updated' | 'phase' | 'paused' | 'members' | 'agents' | 'shared' | 'group' | 'archived'> & {
+  plan?: { done: number; total: number }
+}
 
 /* ======================= СОСТОЯНИЕ ======================= */
 let env: Env
@@ -24,7 +27,7 @@ let fw: FinishWave | null = null
 let pending: Pending[] = []
 const drafts = new Map<string, string>() // недописанные ответы на вопросы агентов: не теряются при обновлении экрана
 const S = {
-  view: 'home' as 'home' | 'chat' | 'skills' | 'friends',
+  view: 'home' as 'home' | 'chat' | 'skills' | 'friends' | 'town',
   drawer: null as string | null,
   tab: 'feed',
   tlOpen: false,
@@ -281,6 +284,9 @@ function renderSide() {
   patch($('dms'), dms.length ? dms.map((r) => { const a = r.agents[r.dm!]; return `<button class="row ${S.view === 'chat' && cur?.id === r.id ? 'on' : ''}" data-click="ui.open('${r.id}')">${mark(a, 'sm', false, false)}<span class="grow">${HN[a.h]} <span class="sig">${esc(sig(a))}</span></span></button>` }).join('') : `<p class="side-note">Наведи на агента в чате и нажми «Личный чат». Его работа в команде не прерывается</p>`)
   $('nickMeta').textContent = settings.nick
   $('skCount').textContent = String(S.skills.length || '')
+  $('townRow').classList.toggle('on', S.view === 'town')
+  const workingN = live.flatMap((r) => Object.values(r.agents || {})).filter((a) => a.status === 'work').length
+  $('townCount').textContent = workingN ? String(workingN) : ''
   $('skillsRow').classList.toggle('on', S.view === 'skills')
   $('friendsRow').classList.toggle('on', S.view === 'friends')
   const sharedN = rooms.filter((r) => r.shared).length
@@ -691,12 +697,23 @@ function renderChat() {
   if (S.drawer) renderDrawer(false)
   renderNeeds()
 }
-function show(v: 'home' | 'chat' | 'skills' | 'friends') {
+let townCtrl: TownController | null = null
+let townGen = 0
+function closeTown() {
+  townGen++
+  if (townCtrl) {
+    townCtrl.destroy()
+    townCtrl = null
+  }
+}
+function show(v: 'home' | 'chat' | 'skills' | 'friends' | 'town') {
+  if (S.view === 'town' && v !== 'town') closeTown()
   S.view = v
   $('home').classList.toggle('hidden', v !== 'home')
   $('chat').classList.toggle('hidden', v !== 'chat')
   $('skills').classList.toggle('hidden', v !== 'skills')
   $('friends').classList.toggle('hidden', v !== 'friends')
+  $('townView').classList.toggle('hidden', v !== 'town')
   if (v !== 'chat' && S.tlOpen) toggleTL()
   renderSide()
   applyTheme()
@@ -716,11 +733,13 @@ function themeTokens() {
   document.body.classList.toggle('ocean', on)
   if (on && !ocean) ocean = new OceanEngine(oc, undefined, { theme: 'dark', pointer: true, still: S.bgPaused })
   if (!on && ocean) (ocean.destroy(), (ocean = null))
-  oc.style.opacity = S.view === 'chat' ? '0.62' : '1'
+  oc.style.opacity = S.view === 'town' ? '0' : S.view === 'chat' ? '0.62' : '1'
 }
 function applyTheme() {
   if (!bd) return
   themeTokens()
+  // на вкладке «Город» фон окна приостанавливаем, чтобы не тратить GPU
+  bd.paused = S.bgPaused || S.view === 'town'
   // пейзажи на весь экран в чате чуть ярче: текст и так лежит на стекле
   const full = !!THEMES.find((t) => t.id === S.theme)?.full
   if (S.view === 'home') bd.set(S.theme, { cx: 0.875, cy: 0.4, size: 0.25 }, 1, 0.8)
@@ -1655,6 +1674,46 @@ const ui: Record<string, any> = {
     show('home')
     renderHome()
     ;($('homeInput') as HTMLTextAreaElement).focus()
+  },
+  async town() {
+    $('side').classList.remove('on')
+    show('town')
+    if (townCtrl) return townCtrl.update(rooms)
+    const g = ++townGen
+    const { mountTownView } = await import('./town/view')
+    if (g !== townGen || S.view !== 'town') return
+    const plainModel = (a: Agent) =>
+      a.h === 'codex'
+        ? a.model || env?.codexModel || 'Codex'
+        : a.h === 'ag'
+          ? gem(a.model)
+          : a.h === 'ds'
+            ? (MODEL_LABEL[a.model] || a.model || env?.dsModel || 'DeepSeek').replace(/^DeepSeek /, '')
+            : MODEL_LABEL[a.model] || a.model
+    townCtrl = mountTownView($('townView'), rooms, {
+      nick: () => settings.nick,
+      agentName,
+      modelLabel: plainModel,
+      agentColor,
+      onAgent: async (roomId, agentId) => {
+        if (!cur || cur.id !== roomId) {
+          const r = await api.room(roomId)
+          if (!r) return
+          cur = r
+        }
+        openDrawer(agentId)
+      },
+      onOpenRoom: (roomId) => openRoom(roomId),
+      onTogglePause: (roomId, running) => (running ? api.pause(roomId) : api.resume(roomId)),
+      onNewTask: () => ui.home(),
+      onToggleSide: () => ui.toggleSide2()
+    })
+  },
+  townFocus(id: string, instant = false) {
+    townCtrl?.focus(id, instant)
+  },
+  townFilter(f: 'all' | 'mine' | 'friend') {
+    townCtrl?.setFilter(f)
   },
   togglePick(id: string) {
     S.workers.has(id) ? S.workers.delete(id) : S.workers.add(id)
@@ -2617,6 +2676,7 @@ async function boot() {
     rooms = list
     renderSide()
     if (S.view === 'friends') renderFriends()
+    if (S.view === 'town' && townCtrl) townCtrl.update(rooms)
   })
   api.onLimits((l: Record<string, Limits>) => {
     limits = l

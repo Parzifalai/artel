@@ -65,6 +65,7 @@
   <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M14.5 4v16M7 9h4.5M7 12.5h4.5M7 16h3"/></symbol>
   <symbol id="i-img" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="8.5" cy="10" r="1.5"/><path d="m21 15-4.5-4.5L9 18"/></symbol>
   <symbol id="i-reply" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></symbol>
+  <symbol id="i-town" viewBox="0 0 24 24"><path d="M3 20h18M5 20V10l5-4 5 4v10M15 20v-7l3-2.5L21 13v7M8 14h4v6H8z"/></symbol>
 </svg>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="artel" viewBox="0 0 256 256"><path d="M172.0 51.8 A88 88 0 1 1 84.0 51.8" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round"/><g fill="currentColor"><circle cx="128" cy="128" r="34"/><circle cx="213.0" cy="105.2" r="19"/><circle cx="128.0" cy="216.0" r="19"/><circle cx="43.0" cy="105.2" r="19"/><circle cx="128.0" cy="40.0" r="13"/></g></symbol>
@@ -87,6 +88,7 @@
       </div>
       <button class="new-btn" data-click="ui.home()"><svg class="ico"><use href="#i-plus"/></svg>Новый чат</button>
       <div class="nav">
+        <button class="row" id="townRow" data-click="ui.town()"><svg class="ico"><use href="#i-town"/></svg><span class="grow">Город</span><span class="meta" id="townCount"></span></button>
         <button class="row" id="skillsRow" data-click="ui.skills()"><svg class="ico"><use href="#i-book"/></svg><span class="grow">Скиллы</span><span class="meta" id="skCount"></span></button>
         <button class="row" id="friendsRow" data-click="ui.friends()"><svg class="ico"><use href="#i-users"/></svg><span class="grow">Друзья</span><span class="meta" id="frCount"></span></button>
       </div>
@@ -142,6 +144,7 @@
       <aside class="tl" id="tl" aria-label="Ход работы"></aside>
       <section class="view skills-view hidden" id="skills"></section>
       <section class="view skills-view hidden" id="friends"></section>
+      <section class="view town-view hidden" id="townView" aria-label="Город артели"></section>
       <section class="view hidden" id="chat">
         <header class="chat-head drag">
           <button class="icbtn nodrag side-tg" data-click="ui.toggleSide2()" title="Боковая панель (Ctrl+B)" aria-label="Боковая панель"><svg class="ico"><use href="#i-side"/></svg></button>

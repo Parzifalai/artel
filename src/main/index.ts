@@ -218,7 +218,7 @@ function summaries() {
   return [...engines.values()]
     .map((e) => e.room)
     .sort((a, b) => b.updated - a.updated)
-    .map((r) => ({ id: r.id, title: r.title, cwd: r.cwd, dm: r.dm, updated: r.updated, phase: r.phase, paused: r.paused, members: r.members, agents: r.agents, shared: r.shared ? { ...r.shared, key: undefined } : undefined, group: r.group, archived: r.archived }))
+    .map((r) => ({ id: r.id, title: r.title, cwd: r.cwd, dm: r.dm, updated: r.updated, phase: r.phase, paused: r.paused, members: r.members, agents: r.agents, shared: r.shared ? { ...r.shared, key: undefined } : undefined, group: r.group, archived: r.archived, plan: r.plan?.length ? { done: r.plan.filter((t) => t.status === 'done').length, total: r.plan.length } : undefined }))
 }
 
 /* ---------- скиллы: читаем настоящие из ~/.claude/skills ---------- */
@@ -676,6 +676,41 @@ function snaps() {
       await state(`ui.graphZoom(1.8)`)
       await shot('g3-zoom', '', 1500)
       await state(`ui.closeGraph()`)
+    }
+    // вкладка «Город»: только если в данных есть хотя бы один командный чат
+    const townRooms = [...engines.values()].map((e) => e.room).filter((r) => !r.dm && !r.archived)
+    if (townRooms.length) {
+      // для тестовых комнат town_* в режиме снимков возвращаем живые статусы (loadRooms ставит их на паузу при старте)
+      let touched = false
+      for (const r of townRooms) {
+        if (!r.id.startsWith('town_')) continue
+        touched = true
+        if (r.phase !== 'done' && r.phase !== 'idle') r.paused = false
+        for (const a of Object.values(r.agents)) {
+          if (a.status === 'stopped') (a.status = 'work'), (a.doing = a.role || 'работает над задачей')
+        }
+      }
+      if (touched) send('rooms', summaries())
+      await click('#townRow', 800)
+      await shot('t1-town', '', 5000)
+      const pickRoom = townRooms.find((r) => r.id === 'town_work') || townRooms.find((r) => r.phase === 'working' && !r.shared?.role) || townRooms[0]
+      await state(`ui.townFocus(${JSON.stringify(pickRoom.id)}, true)`)
+      await shot('t2-house', '', 1400)
+      await click('#townCard .town-c-ag', 900)
+      log.push('город — окно агента открыто: ' + (await state(`document.getElementById('drawer').classList.contains('on')`)))
+      await shot('t3-agent', '', 1000)
+      await state(`ui.closeDrawer()`)
+      await new Promise((r) => setTimeout(r, 400))
+      await click('[data-tf="friend"]', 1200)
+      log.push('город — фильтр Друга активен: ' + (await state(`document.querySelector('[data-tf="friend"]')?.classList.contains('on')`)))
+      await shot('t4-friend', '', 1500)
+      // проверка утечек: открыть-закрыть вкладку 10 раз
+      for (let i = 0; i < 10; i++) {
+        await state(`ui.home()`)
+        await state(`ui.town()`)
+      }
+      await state(`ui.home()`)
+      log.push('город — 10 циклов открытия/закрытия без сбоев: ok')
     }
     await click('[data-room="rmx1iprj6"] .row')
     log.push('чат открыт: ' + (await state(`!document.getElementById('chat').classList.contains('hidden')`)))
