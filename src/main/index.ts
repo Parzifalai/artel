@@ -291,10 +291,22 @@ function createWindow() {
         appIconPath: ico,
         appIconIndex: 0,
         relaunchDisplayName: 'Artel',
-        relaunchCommand: `"${process.execPath}"${app.isPackaged ? '' : ` "${app.getAppPath()}"`}`
+        // закреплённый на панели задач Artel из исходников тоже запускается через запускалку (с пересборкой)
+        relaunchCommand: process.env.ARTEL_LAUNCHER && existsSync(process.env.ARTEL_LAUNCHER) ? `"${path.join(process.env.SystemRoot || 'C:\Windows', 'System32', 'wscript.exe')}" "${process.env.ARTEL_LAUNCHER}"` : `"${process.execPath}"${app.isPackaged ? '' : ` "${app.getAppPath()}"`}`
       })
     } catch {}
   }
+  // масштаб: Ctrl + «+»/«=» (без Shift), Ctrl + «−», Ctrl + 0 и колесо с Ctrl. Стандартное меню Electron ловит только
+  // Ctrl+Shift+«=», поэтому уменьшить можно было, а увеличить — нет
+  win.webContents.on('before-input-event', (e, input) => {
+    if (input.type !== 'keyDown' || !(input.control || input.meta) || input.alt) return
+    const wc = win!.webContents
+    const k = input.code
+    const step = (d: number) => wc.setZoomLevel(Math.max(-5, Math.min(5, Math.round((wc.getZoomLevel() + d) * 2) / 2)))
+    if (k === 'Equal' || k === 'NumpadAdd' || input.key === '+') (e.preventDefault(), step(0.5))
+    else if (k === 'Minus' || k === 'NumpadSubtract') (e.preventDefault(), step(-0.5))
+    else if (k === 'Digit0' || k === 'Numpad0') (e.preventDefault(), wc.setZoomLevel(0))
+  })
   let shown = false
   const reveal = () => {
     if (shown || !win || win.isDestroyed()) return
@@ -444,6 +456,7 @@ function startRoom(o: StartOptions): string {
       access: o.access || 'edits',
       talk: o.talk && ['quick', 'debate', 'redteam', 'delphi'].includes(o.talk) ? o.talk : 'debate',
       mcp: !!o.mcp,
+      noLead: !agents.lead || undefined,
       created: Date.now(),
       updated: Date.now()
     }
@@ -834,7 +847,12 @@ function selftest() {
   const shots = process.env.ARTEL_SHOTS || cwd
   win.webContents.once('did-finish-load', async () => {
     await new Promise((r) => setTimeout(r, 1500))
-    const id = startRoom({ text, cwd, mode: 'auto', workers: (process.env.ARTEL_WORKERS || 'claude,codex').split(','), watch: true, budget: 'eco' })
+    // ARTEL_NOLEAD=1 — чат без старосты; модели исполнителей можно задать ARTEL_MODELS='{"claude":{"model":"haiku"}}'
+    const noLead = !!process.env.ARTEL_NOLEAD
+    let models: StartOptions['models'] = {}
+    try { models = JSON.parse(process.env.ARTEL_MODELS || '{}') } catch {}
+    if (noLead) models = { ...models, lead: { model: 'none' } }
+    const id = startRoom({ text, cwd, mode: 'auto', workers: (process.env.ARTEL_WORKERS || 'claude,codex').split(','), watch: !noLead, budget: 'eco', models })
     await win!.webContents.executeJavaScript(`ui.open('${id}').then(()=>ui.toggleTL())`)
     let n = 0
     const started = Date.now()
@@ -845,7 +863,9 @@ function selftest() {
         writeFileSync(path.join(shots, `shot-${String(++n).padStart(2, '0')}.png`), img.toPNG())
       } catch {}
       const limit = Number(process.env.ARTEL_TIMEOUT || 900) * 1000
-      if (room.phase === 'done' || Date.now() - started > limit) {
+      // без старосты этапа «готово» нет: заканчиваем, когда все агенты ответили и никто больше не работает
+      const quiet = room.noLead && Date.now() - started > 40_000 && !Object.values(room.agents).some((a) => a.status === 'work')
+      if (room.phase === 'done' || quiet || Date.now() - started > limit) {
         clearInterval(timer)
         writeFileSync(path.join(shots, 'room.json'), JSON.stringify(room, null, 2))
         setTimeout(() => app.quit(), 1500)
@@ -1335,14 +1355,32 @@ function wireCore() {
 }
 
 function startMenuShortcut() {
-  if (process.platform !== 'win32' || !app.isPackaged || process.env.ARTEL_DATA) return
+  if (process.platform !== 'win32' || process.env.ARTEL_DATA) return
+  // запуск из исходников (scripts/launch.vbs): ярлыки «Пуска» и рабочего стола ведут на запускалку,
+  // которая пересобирает Artel, если код новее сборки, — правки видны после перезапуска
+  const launcher = process.env.ARTEL_LAUNCHER
+  if (!app.isPackaged && !(launcher && existsSync(launcher))) return
   try {
-    const lnk = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Artel.lnk')
     const icon = appIconPath()
-    const opts = { target: process.execPath, args: app.isPackaged ? '' : `"${app.getAppPath()}"`, cwd: app.isPackaged ? path.dirname(process.execPath) : app.getAppPath(), icon, iconIndex: 0, appUserModelId: APP_ID, description: 'Artel — команда ИИ-агентов' }
-    shell.writeShortcutLink(lnk, existsSync(lnk) ? 'update' : 'create', opts)
+    const base = { icon, iconIndex: 0, appUserModelId: APP_ID, description: 'Artel — команда ИИ-агентов' }
+    const opts = launcher
+      ? { ...base, target: path.join(process.env.SystemRoot || 'C:\Windows', 'System32', 'wscript.exe'), args: `"${launcher}"`, cwd: path.dirname(path.dirname(launcher)) }
+      : { ...base, target: process.execPath, args: '', cwd: path.dirname(process.execPath) }
+    const links = [path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Artel.lnk')]
+    if (launcher) links.push(path.join(app.getPath('desktop'), 'Artel.lnk'))
+    for (const lnk of links) shell.writeShortcutLink(lnk, existsSync(lnk) ? 'replace' : 'create', opts)
   } catch {}
 }
+
+// одна копия Artel на одни данные: вторая просто показывает уже открытое окно (иначе две копии пишут одни и те же чаты)
+const testRun = Object.keys(process.env).some((k) => k.startsWith('ARTEL_') && !['ARTEL_LAUNCHER', 'ARTEL_RELAY'].includes(k)) // проверки идут отдельными копиями
+if (!testRun && !app.requestSingleInstanceLock()) app.quit()
+app.on('second-instance', () => {
+  if (!win) return
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+})
 
 if (process.platform === 'win32') app.setAppUserModelId(APP_ID)
 if (process.env.ARTEL_DATA) app.setPath('userData', process.env.ARTEL_DATA)

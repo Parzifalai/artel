@@ -86,6 +86,10 @@ const roleOf = (w?: string) => (w ? ROLES[w.toLowerCase()] ? w.toLowerCase() : R
 const MENTION_RE = /@([\p{L}\p{N}_]+)(?::([\p{L}]+))?/gu
 // \b в JavaScript не понимает кириллицу, поэтому границы слова — через «не буква» слева и справа
 const CHAIN_SPLIT = /\s*[,;.]?\s*(?<![\p{L}\p{N}_])(?:потом|затем|после этого|then)(?![\p{L}\p{N}_])\s*/iu
+const DOC_TASK_RE = /(техспек|спецификац|\bспек[уиа]?\b|дайджест|исследован|сравни|отч[её]т|ревью|аудит|документац|readme|\bspec\b|digest|research|review)/
+const TABLE_MAX_TALK = 6 // без старосты: сколько реплик подряд агенты могут переговариваться без людей
+const QUIET_RE = /^\s*[«"*_]*тихо[»"*_.!]*\s*$/i
+const REVIEW_RULE = 'Сверь отчёт с задачей, а не только код: если задача требовала охватить всё («все чаты», «весь проект», «каждый файл»), а отчёт не говорит, сколько из скольки сделано, или охват явно частичный — verdict "fix": пусть доделает или честно напишет охват («прочитано 4 из 40»). Слова «полный», «всё проверено» без цифр и доказательств не принимай на веру. Если исполнитель открывал файлы с секретами (.env, ключи, токены) без нужды для задачи — отметь это в fixes.'
 const ASK_RULE ='Если без решения владельца не обойтись (выбор между вариантами, доступ, данные, которых нет в проекте) — спроси его отдельной строкой «@владелец: вопрос [вариант 1 | вариант 2]». Варианты в квадратных скобках по желанию. Вопрос придёт ему в отдельное окно. Спрашивай только по делу, мелочи решай сам.'
 
 // Команды без спроса: чтение, проверки, сборка, запуск node-скриптов проекта
@@ -211,6 +215,12 @@ export function makeAgents(o: StartOptions, ctx: Ctx): Record<string, Agent> {
     if (typeof m.model === 'string' && /^[\w.\-]{1,60}$/.test(m.model)) a.model = m.model
     if (m.effort && ['low', 'medium', 'high', 'max'].includes(m.effort)) a.effort = m.effort
   }
+  // «Без старосты»: только агенты людей, без старосты и дозорного (следить не за кем — плана нет)
+  if (agents.lead.model === 'none') {
+    delete agents.lead
+    delete agents.watch
+    return agents
+  }
   // староста на Gemini или DeepSeek: если программа установлена на ПК
   if (/^gemini/.test(agents.lead.model) && ctx.agy) Object.assign(agents.lead, { h: 'ag', ctxMax: CTX_MAX.ag, effort: 'high' })
   else if (/^gemini/.test(agents.lead.model)) agents.lead.model = 'opus'
@@ -229,6 +239,8 @@ export class RoomEngine {
   private cleaning = new Set<string>() // кто сейчас переходит в чистый контекст (защита от повторов)
   private lastClean = new Map<string, number>()
   private launches = new Map<string, number[]>()
+  private tableChain: Promise<void> = Promise.resolve() // без старосты: агенты отвечают на сообщение по очереди
+  private talkCapNoted = false
   private warned = new Set<string>() // дозорный: о каких файлах уже предупредил в этом шаге
   private watchLastId = ''
   private leadBusy = 0
@@ -780,7 +792,7 @@ export class RoomEngine {
     for (const x of q) x.onRead?.()
     const a = this.agent(id)
     const depth = Math.max(...q.map((x) => x.depth))
-    const prompt = q.map((x) => `Сообщение от ${this.fromName(x.from)}: ${x.text}`).join('\n\n') + '\n\nОтветь в общий чат (1–3 предложения, по-человечески). Просят помочь — помоги, не трогая чужие файлы без согласования. Меняет твою задачу — сделай. Это ответ владельца на твой вопрос или разрешение — продолжай задачу и в конце коротко отчитайся.'
+    const prompt = q.map((x) => `Сообщение от ${this.fromName(x.from)}: ${x.text}`).join('\n\n') + (this.room.noLead ? this.chatSince(id, q.map((x) => x.text)) : '') + '\n\nЕсли сообщение тебе ничего не поручает, ни о чём не спрашивает и не меняет твою задачу (просто к сведению, «спасибо», «жди», обсуждение без тебя) — ответь ровно одним словом ТИХО, ничего не делай и не пиши «понял, жду». Иначе ответь в общий чат (1–3 предложения, по-человечески). Просят помочь — помоги, не трогая чужие файлы без согласования. Меняет твою задачу — сделай. Это ответ владельца на твой вопрос или разрешение — продолжай задачу и в конце коротко отчитайся.'
     this.launch(a, prompt, { system: a.sessionId ? undefined : this.workerSystem(a), midTask: this.hasUnfinishedTask(a) }).then((r) => {
       const waiting = this.room.plan.find((t) => t.agent === id && t.status === 'blocked' && (t.block === 'ask' || t.block === 'perm'))
       if (waiting && r.ok && r.text) waiting.report = r.text
@@ -813,9 +825,22 @@ export class RoomEngine {
       else keep.push(line)
     }
     const clean = keep.join('\n').trim()
+    // «ТИХО» — агенту нечего сказать: в чат не пишем, только отметка в «Ходе работы»
+    if (QUIET_RE.test(clean)) {
+      this.tl({ a: a.id, k: 'msg', f: 'прочитал, без ответа', d: 'чат', det: 'Сообщение было к сведению' })
+      return asks.length > 0
+    }
     if (clean) this.msg({ t: 'm', a: a.id, h: clean, tag })
     for (const q of asks) this.ask(a.id, q)
-    if (depth > 4) return asks.length > 0
+    const maxDepth = this.room.noLead ? TABLE_MAX_TALK : 4
+    if (depth > maxDepth) {
+      // агенты переговариваются слишком долго без людей — останавливаемся и ждём владельца или друга
+      if (this.room.noLead && /@[\p{L}\p{N}_]+\s*[:,—-]/u.test(clean) && !this.talkCapNoted) {
+        this.talkCapNoted = true
+        this.ev(`Агенты обменялись ${TABLE_MAX_TALK} репликами подряд без вас — остановились, чтобы не тратить лимиты. Напишите, что дальше`, 'clock')
+      }
+      return asks.length > 0
+    }
     const re = /@([\p{L}\p{N}_]+)\s*[:,—-]\s*(.+)/gu
     let m: RegExpExecArray | null
     while ((m = re.exec(clean))) {
@@ -842,6 +867,8 @@ export class RoomEngine {
       text = text.slice(0, v.index).trim()
     }
     if (!text || this.room.msgs.some((m) => m.t === 'ask' && m.a === from && m.askState === 'open' && m.h === text)) return
+    // новый вопрос того же агента заменяет старые неотвеченные: владелец ответил в чате или вопрос устарел
+    for (const m of this.room.msgs) if (m.t === 'ask' && m.a === from && m.askState === 'open') m.askState = 'skip'
     this.msg({ t: 'ask', a: from, h: text, askState: 'open', options: options?.length ? options : undefined })
     this.tl({ a: from, k: 'msg', f: 'вопрос владельцу', d: 'чат', det: text })
   }
@@ -871,14 +898,16 @@ export class RoomEngine {
     const t = text.toLowerCase()
     const want = new Set(named.map((s) => s.toLowerCase()))
     const add = (...s: string[]) => s.forEach((x) => want.add(x))
-    if (/(сайт|лендинг|страниц|интерфейс|\bui\b|\bux\b|дизайн|вёрстк|верстк|стил|css|анимац|кнопк|экран|компонент|дашборд|приложени|frontend|landing|\bpage\b|design|макет|красив)/.test(t)) add('frontend-design', 'epic-design')
-    if (/дизайн-систем|токен|design system/.test(t)) add('ui-design-system')
+    if (/(сайт|лендинг|страниц|интерфейс|\bui\b|\bux\b|дизайн|вёрстк|верстк|стил|css|анимац|кнопк|экран|компонент|дашборд|frontend|landing|\bpage\b|design|макет|красив)/.test(t)) add('frontend-design', 'epic-design')
+    if (/дизайн-систем|design system/.test(t)) add('ui-design-system')
     if (/лендинг|landing|продающ/.test(t)) add('landing-page-generator')
     if (/(переделай|улучши|почисти|освежи).{0,24}(дизайн|вид|интерфейс)|unslop|нейрослоп|шаблонн/.test(t)) add('unslop')
     if (/презентац|слайд|питч|deck|slides/.test(t)) add('power-design', 'slidecraft', 'make-slide')
     if (/логотип|\blogo\b|иконк/.test(t)) add('logo-design')
     if (/график|диаграм|chart|визуализац/.test(t)) add('dataviz')
     if (/баз[аеу] данных|схем[аеу] данных|database|sql/.test(t)) add('database-designer')
+    // документ, спека, дайджест, исследование: дизайн-скиллы не нужны, даже если в тексте упомянут интерфейс
+    if (DOC_TASK_RE.test(t) && !/(сверстай|вёрстк|верстк|сделай (страниц|экран|интерфейс))/.test(t)) for (const s of ['frontend-design', 'epic-design', 'landing-page-generator', 'unslop']) if (!named.some((n) => n.toLowerCase() === s)) want.delete(s)
     return this.ctx.skills().filter((s) => s.mode !== 'off' && (!h || !s.agents?.length || s.agents.includes(h)) && (s.mode === 'always' || want.has(s.name.toLowerCase())))
   }
   private skillsLine(list: Skill[], a?: Agent) {
@@ -1031,6 +1060,11 @@ ${this.agent('watch') ? 'Есть дозорный (дешёвая модель)
 - не создавай задач-проверок, которые дублируют автопроверку сборки и тестов;
 - модели и мощность никому не меняй — только распределяй задачи; ${SCOUT_RULE}
 Каждой задаче назначай файлы или папки, которые меняет только её исполнитель, — так все работают параллельно без конфликтов. Зависимости указывай в "after".
+Порядок работы:
+- если результат зависит от выбора владельца (платно или бесплатно, какой сервис, какой вариант) — сначала спроси и дождись ответа, только потом раздавай задачу; не делай работу «на всякий случай», которую придётся переписывать;
+- исполнителю пиши через "to" только когда поручаешь, спрашиваешь или меняешь его задачу; не шли «принял, жди», «спасибо» и пересказы для сведения — каждое сообщение будит агента и тратит его ход;
+- одну и ту же просьбу владельцу (записи, ключи, файлы) не повторяй, пока она висит открытым вопросом: напомни один раз в итоговом сообщении;
+- в итоговом сообщении владельцу пиши, что готово, что НЕ сделано и почему, и что нужно от него.
 Если без решения владельца не обойтись (выбор, доступ, данные, которых нет в проекте) — добавь в ответ поле "ask": {"text":"вопрос","options":["вариант 1","вариант 2"]}. Вопрос придёт ему в отдельное окно. Спрашивай только по делу, мелочи решай сам.
 Скиллы владельца (исполнители читают их перед работой): ${this.ctx.skills().filter((s) => s.mode !== 'off').map((s) => s.name).join(', ') || 'нет'}. В задаче можно указать "skills":["имя"]. Для сайтов и интерфейсов всегда frontend-design и epic-design: результат должен выглядеть дорого, а не шаблонно.
 ${PERSONA}${a.memo ? `\n\nТвоя памятка из прошлого контекста:\n${a.memo}\n\n${this.teamMemory()}` : ''}`
@@ -1041,6 +1075,7 @@ ${PERSONA}${a.memo ? `\n\nТвоя памятка из прошлого конт
     const job = this.leadChain.then(async () => {
       if (this.room.paused) return
       const lead = this.agent('lead')
+      if (!lead) return
       lead.doing = kind === 'plan' ? 'составляет план' : kind === 'review' ? (list.length > 1 ? `проверяет ${list.length} задачи` : `проверяет «${list[0]?.title || ''}»`) : kind === 'final' ? 'финальная проверка' : 'читает сообщения'
       this.leadBusy++
       try {
@@ -1131,7 +1166,7 @@ ${roster}${planHint ? `\n${planHint}` : ''}
       }
       const done = this.room.plan.filter((t) => t.status === 'done').length
       const tok = Object.values(this.room.agents).reduce((s, a) => s + a.tok, 0)
-      this.msg({ t: 'final', a: 'lead', h: String(j.say || 'Работа принята.'), stats: [[`${done}/${this.room.plan.length}`, 'задач принято'], [String(this.room.turn), 'ходов'], [`${Math.round(tok)} тыс.`, 'токенов за чат']] })
+      this.msg({ t: 'final', a: 'lead', h: String(j.say || 'Работа принята.'), tasks: this.room.plan.map((p) => p.id), stats: [[`${done}/${this.room.plan.length}`, 'задач принято'], [String(this.room.turn), 'ходов'], [`${Math.round(tok)} тыс.`, 'токенов за чат']] })
       this.room.phase = 'done'
       this.stopWatch()
       this.refreshGraph(true)
@@ -1142,7 +1177,7 @@ ${roster}${planHint ? `\n${planHint}` : ''}
     for (const t of Array.isArray(j.tasks) ? j.tasks : []) this.addTask(t)
     const added = this.room.plan.length - beforePlan
     const showPlanCard = (kind === 'plan' && this.room.plan.length > 0) || (kind === 'follow' && beforePlan === 0 && added > 0)
-    if (j.say) this.msg({ t: showPlanCard ? 'plan' : 'm', a: 'lead', h: String(j.say) })
+    if (j.say) this.msg({ t: showPlanCard ? 'plan' : 'm', a: 'lead', h: String(j.say), tasks: showPlanCard ? this.room.plan.map((p) => p.id) : undefined })
     if (j.ask) {
       this.ask('lead', String(typeof j.ask === 'string' ? j.ask : j.ask.text || ''), Array.isArray(j.ask?.options) ? j.ask.options : undefined)
       return this.changed()
@@ -1350,7 +1385,7 @@ ${roster}${planHint ? `\n${planHint}` : ''}
       const checked = ` Проверки (${verify.ran.join(', ')}) прошли без ошибок.`
       const say = `Все задачи приняты с первого раза: ${plan.map((t) => `«${t.title}»`).join(', ')}.${checked} Работа готова.`
       this.tl({ a: 'lead', k: 'check', f: 'приёмка без лишнего хода', d: 'план старосты', det: `Проверено: ${verify.ran.join(', ')}` })
-      this.msg({ t: 'final', a: 'lead', h: say, stats: [[`${done}/${plan.length}`, 'задач принято'], [String(this.room.turn), plural(this.room.turn, 'ход', 'хода', 'ходов')], [`${Math.round(tok)} тыс.`, 'токенов за чат']] })
+      this.msg({ t: 'final', a: 'lead', h: say, tasks: plan.map((p) => p.id), stats: [[`${done}/${plan.length}`, 'задач принято'], [String(this.room.turn), plural(this.room.turn, 'ход', 'хода', 'ходов')], [`${Math.round(tok)} тыс.`, 'токенов за чат']] })
       this.room.phase = 'done'
       this.stopWatch()
       this.refreshGraph(true)
@@ -1426,13 +1461,14 @@ ${roster}${planHint ? `\n${planHint}` : ''}
   }
 
   private workerSystem(a: Agent) {
+    if (this.room.noLead) return this.tableSystem(a)
     const graphHint = existsSync(path.join(this.room.cwd, 'graphify-out', 'graph.json')) ? '\nВ проекте есть graphify-out/graph.json: по архитектуре и связям модулей сначала вызывай graphify query.' : ''
     const hasMemory = !!(a.memo || this.room.notes || this.room.plan.length)
     return `Ты — ${agentName(a)} (${this.modelName(a)}) в артели Artel: команда ИИ-агентов-разработчиков вместе работает над проектом в общем чате. Старостой (тимлид: раздаёт задачи и принимает работу) выступает ${this.agent('lead') ? `${HN[this.agent('lead').h]} (${this.modelName(this.agent('lead'))})` : 'сильная модель'}. Владелец проекта: ${this.ctx.nick()}.
 Коллеги (обращайся «@имя: текст» отдельной строкой — сообщение уйдёт адресату):
 ${this.teamList(a.id)}
 - @староста — тимлид
-Правила: меняй только файлы своей задачи. Нужна помощь, информация или правка в чужих файлах — пиши коллеге. Просят тебя — помогай. Видишь проблему у коллеги — скажи прямо.
+Правила: меняй только файлы своей задачи. Не ищи и не открывай файлы с секретами (.env, ключи, токены, пароли, «НЕ_ПЕРЕСЫЛАТЬ»), если задача прямо этого не требует, и никогда не выводи их содержимое в чат. Пиши честно про охват: если задача про «все/весь», укажи, сколько из скольки сделал, и не называй частичную работу полной. Решения, которые ещё не принял владелец или староста, не «принимай» за них. Скиллы, уже прочитанные в этой сессии, повторно не читай. Нужна помощь, информация или правка в чужих файлах — пиши коллеге. Просят тебя — помогай. Видишь проблему у коллеги — скажи прямо.
 В конце каждого шага — отчёт для общего чата: 2–4 предложения, что сделал, какие файлы, как проверить. Без заголовков.
 ${ASK_RULE}
 Интерфейсы и сайты делай так, чтобы они выглядели дорого и не шаблонно: следуй скиллам из задачи. Никаких фиолетовых градиентов по умолчанию, эмодзи вместо иконок, одинаковых карточек и «ИИ-вида». Проверяй результат глазами: в Artel есть браузер (инструменты artel_browser), открой страницу и посмотри снимок. Снимки экрана дорогие: делай только те, что нужны для вывода (обычно до 15 за задачу), а не каждый экран подряд.${graphHint}
@@ -1803,7 +1839,7 @@ ${a.h === 'claude' ? SCOUT_RULE + '\n' : ''}${PERSONA}${a.memo ? `\n\nТвоя �
       const alts = this.workers().filter((w) => w.id !== t.agent && !(t.failedAgents || []).includes(w.id)).map((w) => w.id)
       const reassignHint = alts.length ? ` или "reassign" (если исполнитель не справился и лучше передать другому: укажи "reassign":"${alts[0]}", доступные: ${alts.join(', ')})` : ''
       return this.leadTurn(
-        `${agentName(a)} закончил задачу ${t.id} «${t.title}». Его отчёт: «${t.report || ''}».${tscLine}${diffBlock}Проверь как сеньор на код-ревью. Ответь СТРОГО JSON:
+        `${agentName(a)} закончил задачу ${t.id} «${t.title}». Его отчёт: «${t.report || ''}».${tscLine}${diffBlock}Проверь как сеньор на код-ревью. ${REVIEW_RULE} Ответь СТРОГО JSON:
 {"verdict":"ok" или "fix"${reassignHint},"say":"сообщение исполнителю в чат (1–2 предложения, живо)","fixes":["что исправить"]}`,
         0,
         'review',
@@ -1824,7 +1860,7 @@ ${a.h === 'claude' ? SCOUT_RULE + '\n' : ''}${PERSONA}${a.memo ? `\n\nТвоя �
     const allWorkers = this.workers().map((w) => w.id).join(', ')
     return this.leadTurn(
       `Сразу ${needLead.length} задачи готовы к проверке:\n\n${blocks}${tscLine}${hint}
-Проверь каждую задачу как сеньор на код-ревью и ответь СТРОГО одним JSON-объектом (если исполнитель не справился, можно "verdict":"reassign","reassign":"id из [${allWorkers}]"):
+Проверь каждую задачу как сеньор на код-ревью. ${REVIEW_RULE} Ответь СТРОГО одним JSON-объектом (если исполнитель не справился, можно "verdict":"reassign","reassign":"id из [${allWorkers}]"):
 {"reviews":[{"task":"id задачи","verdict":"ok" или "fix" или "reassign","reassign":"id если reassign","say":"сообщение исполнителю в чат (1–2 предложения, живо)","fixes":["что исправить"]}]}`,
       0,
       'review',
@@ -1926,10 +1962,10 @@ ${a.h === 'claude' ? SCOUT_RULE + '\n' : ''}${PERSONA}${a.memo ? `\n\nТвоя �
     // задача «ждёт разрешения/ответа», а агент уже продолжает после ответа владельца — для дозорного это обычная работа
     const st = (t: Task) => (t.status === 'blocked' && (t.block === 'perm' || t.block === 'ask') && this.runs.has(t.agent) ? 'work' : t.status)
     const plan = this.room.plan.map((t) => `${t.id} [${st(t)}] ${t.agent}: ${t.title}; файлы: ${t.files.join(', ') || '—'}`).join('\n')
-    const acts = this.room.tl.filter((e) => e.a !== 'watch' && e.a !== 'lead').slice(0, 30).map((e) => `${e.time} ${e.a}: ${e.k} ${e.f} (${e.d})`).join('\n')
+    const acts = this.room.tl.filter((e) => e.a !== 'watch' && e.a !== 'lead').slice(0, 30).map((e) => `${e.time} ${e.a}: ${e.k} ${e.f} (${e.d})${e.k === 'run' && e.det ? `: ${short(String(e.det), 160)}` : ''}`).join('\n')
     this.launch(w, `План:\n${plan}\n\nПоследние действия:\n${acts}`, {
       resume: undefined,
-      lean: 'Ты дозорный в команде ИИ-разработчиков. Сверяешь действия агентов с планом старосты. Сообщай только о явных проблемах: агент правит файлы чужой незавершённой задачи, делает явно не свою работу или ходит по кругу (одно и то же 5+ раз). Правки своих файлов, чтение любых файлов, запуск тестов и файлы вне проекта — норма. Не придирайся. Ответь СТРОГО JSON: {"ok":true} или {"ok":false,"issues":[{"agent":"id","text":"коротко и по-человечески: что не так и что сделать"}]}'
+      lean: 'Ты дозорный в команде ИИ-разработчиков. Сверяешь действия агентов с планом старосты. В списке действий edit — правка файла, run — команда (её текст после «:»). Команды, которые только читают и печатают (Get-Content, cat, Select-String, grep, Write-Host, echo, git log/show/status/diff, ls, Get-ChildItem), — это не правки, за них не ругай. Сообщай только о явных проблемах: 1) агент правит файлы чужой незавершённой задачи; 2) делает явно не свою работу; 3) ходит по кругу (одно и то же 5+ раз); 4) ищет или открывает файлы с секретами (.env, ключи, токены, пароли, «НЕ_ПЕРЕСЫЛАТЬ»), когда задача этого не требует. Правки своих файлов, чтение обычных файлов, запуск тестов и файлы вне проекта — норма. Не придирайся и не выдумывай: пиши только то, что видно в списке. Ответь СТРОГО JSON: {"ok":true} или {"ok":false,"issues":[{"agent":"id","text":"коротко и по-человечески: что не так и что сделать"}]}'
     }).then((r) => {
       w.status = 'idle'
       w.doing = 'следит за планом'
@@ -2073,6 +2109,12 @@ ${a.h === 'claude' ? SCOUT_RULE + '\n' : ''}${PERSONA}${a.memo ? `\n\nТвоя �
     const imgs = this.sanitizeImages(images)
     const cleanText = String(text || '').trim()
     const promptText = this.formatExtras(cleanText, imgs)
+    if (this.room.noLead) {
+      this.room.phase = 'idle'
+      const who = this.workers().map((a) => agentName(a) + (a.owner !== this.ctx.nick() ? ` (${a.owner})` : '')).join(', ')
+      this.ev(`Чат без старосты: ${who || 'агентов пока нет'}. Без @ отвечают все по очереди и договариваются сами, @имя — одному. Друг может добавить своего агента кнопкой «+»`, 'users')
+      return this.userMessage(cleanText, false, undefined, imgs.length ? { images: imgs } : undefined)
+    }
     // старт чата только со старостой (без исполнителей): обсуждение, просмотр кода и план до добавления агентов
     if (!this.workers().length) {
       this.msg({ t: 'me', h: cleanText, images: imgs.length ? imgs : undefined, read: 'Староста прочитал' })
@@ -2223,7 +2265,14 @@ ${size === 'medium' ? 'Задача средняя: 1–3 задачи, без �
     }
     const promptText = this.formatExtras(text, imgs, cleanReply)
     // в чате мелкой задачи без @ отвечает тот, кто её делает, а не староста
-    const targets = this.room.dm ? [this.room.dm] : named.length ? named : [this.room.quick && this.agent(this.room.quick) ? this.room.quick : 'lead']
+    // без старосты: без @ сообщение получают все агенты чата и отвечают по очереди
+    const table = !!this.room.noLead && !this.room.dm && !named.length
+    const targets = this.room.dm ? [this.room.dm] : named.length ? named : table ? this.workers().map((a) => a.id) : [this.room.quick && this.agent(this.room.quick) ? this.room.quick : 'lead']
+    if (table && !targets.length) {
+      this.msg({ t: 'me', h: text, images: imgs.length ? imgs : undefined, reply: cleanReply, by: who || (this.room.shared ? this.ctx.nick() : undefined), read: 'В чате пока нет агентов: добавьте своего кнопкой «+»' })
+      return
+    }
+    this.talkCapNoted = false
     const m = this.msg({
       t: 'me',
       h: text,
@@ -2260,6 +2309,7 @@ ${size === 'medium' ? 'Задача средняя: 1–3 задачи, без �
     }
     // все адресаты заняты — через ~0,8 с коротко ответит староста налегке, а сообщение ждёт в очереди
     if (!interrupt && targets.every((id) => this.runs.has(id))) setTimeout(() => m.queued && !readers.length && this.standIn(text || 'Посмотри фото'), 800)
+    if (table) return this.tableRound(targets, promptText, who, markFor)
     for (const id of targets) {
       const role = roles.get(id)
       const roleText = role ? `Твоя роль в этом сообщении — ${role}. ${ROLES[role]}.${role === 'дизайнер' ? this.skillsLine(this.skillsFor('дизайн интерфейса', ['unslop'], this.agent(id)?.h), this.agent(id)) : ''}\n\n` : ''
@@ -2267,6 +2317,55 @@ ${size === 'medium' ? 'Задача средняя: 1–3 задачи, без �
 ` : '') + roleText + (targets.length > 1 ? `${promptText}\n(Это сообщение получили: ${targets.map((x) => agentName(this.agent(x))).join(', ')}. Отвечай за себя.)` : promptText)
       this.deliver(id, 'owner', note, 0, markFor(id))
     }
+  }
+
+  /* ---------- чат без старосты: «круглый стол» ---------- */
+  /** Сообщение без @ получают все агенты — строго по очереди, чтобы каждый видел ответы предыдущих и не делал ту же работу */
+  private tableRound(ids: string[], promptText: string, who: string | undefined, markFor: (id: string) => () => void) {
+    const from = who ? `${who} (друг владельца, у него те же права)` : `владелец (${this.ctx.nick()})`
+    for (const [i, id] of ids.entries()) {
+      this.tableChain = this.tableChain
+        .then(
+          () =>
+            new Promise<void>((res) => {
+              if (this.disposed || !this.agent(id)) return res()
+              const order = ids.length > 1 ? `\n(Это сообщение получили все агенты чата, ты отвечаешь ${i + 1}-м из ${ids.length}. Учитывай, что уже ответили коллеги выше, и не повторяй их.)` : ''
+              this.deliver(id, 'owner', `Пишет ${from}: ${promptText}${order}`, 0, markFor(id), () => res())
+            })
+        )
+        .catch(() => {})
+    }
+  }
+
+  /** Что писали в чате с прошлого ответа агента: без старосты это единственный способ знать, о чём договорились коллеги */
+  private chatSince(id: string, skip: string[] = []) {
+    const ms = this.room.msgs
+    let i = ms.length - 1
+    while (i >= 0 && !(ms[i].t === 'm' && ms[i].a === id)) i--
+    const recent = ms
+      .slice(i + 1)
+      .filter((m) => (m.t === 'm' || m.t === 'me') && !(m.t === 'me' && skip.some((s) => s.includes(m.h))))
+      .slice(-12)
+    if (!recent.length) return ''
+    const name = (m: Msg) => (m.t === 'me' ? m.by || this.ctx.nick() : this.agent(m.a || '') ? agentName(this.agent(m.a!)) : m.a || '?')
+    return `\n\nЧто писали в чате после твоего прошлого ответа:\n${recent.map((m) => `${name(m)}: ${short(m.h, 700)}`).join('\n')}`
+  }
+
+  private tableSystem(a: Agent) {
+    const graphHint = existsSync(path.join(this.room.cwd, 'graphify-out', 'graph.json')) ? '\nВ проекте есть graphify-out/graph.json: по архитектуре и связям модулей сначала вызывай graphify query.' : ''
+    const people = [this.ctx.nick(), ...new Set(this.workers().map((w) => w.owner).filter((o) => o !== this.ctx.nick()))]
+    return `Ты — ${agentName(a)} (${this.modelName(a)}) в приложении Artel, в общем чате без старосты. Здесь люди (${people.join(', ')}) и их ИИ-агенты: каждый человек добавил своего, агент работает на ПК своего хозяина. Твой хозяин — ${a.owner}.
+Коллеги-агенты (обращайся «@имя: текст» отдельной строкой — сообщение уйдёт адресату):
+${this.teamList(a.id)}
+Старосты нет — договаривайтесь сами, как сильная команда:
+- сначала прочитай, что уже написали коллеги: не повторяй их и не делай ту же работу;
+- задачу на несколько человек разделите: если раскладку ещё никто не предложил — предложи (кто какие файлы берёт); если предложили — согласись или поправь одной фразой и делай свою часть;
+- перед правками напиши, какие файлы берёшь; файлы, которые взял коллега, не трогай — попроси его;
+- закончил — 2–4 предложения: что сделал, какие файлы, как проверить; нужна проверка — «@имя: глянь …»;
+- не пиши ради вежливости («согласен», «отлично», «жду»): если тебе нечего добавить к сказанному, ответь ровно одним словом ТИХО.
+Не ищи и не открывай файлы с секретами (.env, ключи, токены, пароли), если задача прямо этого не требует. Пиши честно про охват: если задача про «все/весь», укажи, сколько из скольки сделал. Скиллы, уже прочитанные в этой сессии, повторно не читай.
+${ASK_RULE}${graphHint}
+${a.h === 'claude' ? SCOUT_RULE + '\n' : ''}${PERSONA}${a.memo ? `\n\nТвоя памятка из прошлого контекста:\n${a.memo}` : ''}`
   }
 
   /** Быстрый ответ самого старосты на его выбранной модели, пока адресаты заняты (без resume/fork, налегке по сводке state) */

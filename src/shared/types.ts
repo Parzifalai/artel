@@ -81,11 +81,12 @@ export interface Msg {
   verdict?: 'ok' | 'fix'
   fixes?: string[]
   task?: string
+  tasks?: string[] // карточка плана/итога: какие задачи были в плане на момент сообщения (позже добавленные не показываем)
   cmd?: string
   permState?: 'ask' | 'yes' | 'no'
   stats?: [string, string][]
   to?: string[] // моё сообщение: кому адресовано (id агентов)
-  askState?: 'open' | 'done' // вопрос агента владельцу
+  askState?: 'open' | 'done' | 'skip' // вопрос агента владельцу; skip — вопрос устарел (задан новый)
   options?: string[] // готовые варианты ответа
   answer?: string
   act?: 'team' // кнопка под событием: «Сделать всей командой»
@@ -153,6 +154,7 @@ export interface Room {
   checkpoints?: { id: string; time: string; label: string; files: number }[]
   dm?: string // id агента, если это личный чат
   shared?: Shared // общий чат с другом через мост
+  noLead?: boolean // чат без старосты: каждый (владелец, друг) добавляет своего агента, агенты договариваются сами
   quiet?: boolean // переписка без агентов: агенты молчат, пока не позовёшь через @
   worktrees?: boolean // изоляция исполнителей через git worktree
   graphStatus?: 'idle' | 'building' | 'ready' | 'error' // статус автосборки Graphify

@@ -219,8 +219,12 @@ const ST: Record<string, [string, string]> = { done: ['ok', 'готово'], rev
 const tStatus = (r: Room, p: Room['plan'][number]) => (p.status === 'blocked' && r.agents[p.agent]?.status === 'work' ? 'work' : p.status)
 /** Над чем сейчас агент: его задача из плана (в работе, на доделке или ждёт ответа) */
 const taskOf = (r: Room, id: string) => r.plan.find((p) => p.agent === id && tStatus(r, p) === 'work') || r.plan.find((p) => p.agent === id && (p.status === 'blocked' || p.status === 'review'))
-function taskList(r: Room) {
-  return `<ol class="tasks">${r.plan.map((p, i) => {
+/** ids — показать только эти задачи (карточка плана в истории чата не должна «знать» про задачи, добавленные позже) */
+function planOf(r: Room, ids?: string[]) {
+  return ids ? r.plan.filter((p) => ids.includes(p.id)) : r.plan
+}
+function taskList(r: Room, ids?: string[]) {
+  return `<ol class="tasks">${planOf(r, ids).map((p, i) => {
     const a = r.agents[p.agent]
     const s = ST[tStatus(r, p)] || ST.todo
     const wait = p.after?.length && p.status === 'todo' ? ` <span class="sig">после ${p.after.map((x) => r.plan.findIndex((q) => q.id === x) + 1).filter((n) => n > 0).join(', ')}</span>` : ''
@@ -377,19 +381,22 @@ function renderHome() {
     $('pickAdd'),
     `<button class="pick-add ${S.extra.length ? '' : 'first'}" data-pop data-click="ui.popAdd(this)" title="Можно начать сразу со старостой или добавить исполнителей сейчас" aria-label="Добавить агента">${ico('plus')}${S.extra.length ? '' : '<span>Добавить агента</span>'}</button>`
   )
-  ;($('homeInput') as HTMLTextAreaElement).placeholder = S.extra.length
+  ;($('homeInput') as HTMLTextAreaElement).placeholder = chosen('lead').model === 'none'
+    ? S.extra.length ? 'Напиши задачу — агенты обсудят её между собой и разберут работу сами' : 'Без старосты нужен хотя бы один агент: добавь его кнопкой «+»'
+    : S.extra.length
     ? 'Например: сделайте лендинг для кофейни с формой брони'
     : 'Напиши задачу или вопрос — ответит староста. Исполнителей можно добавить кнопкой «+» сейчас или уже в чате'
   $('picks').classList.toggle('hidden', !S.extra.length)
   picksFade()
   renderHomeAttach()
   const l = chosen('lead')
+  const noLead = l.model === 'none'
   const lh = /^gemini/.test(l.model) ? 'ag' : /^deepseek/.test(l.model) ? 'ds' : 'claude'
-  patch($('leadBtn'), `<span class="mark ${lh} sm lead">${GL[lh]}</span>Староста: ${esc(mLabel('lead', l.model))}<svg class="ico"><use href="#i-down"/></svg>`)
-  $('leadBtn').title = `Староста на ${mLabel('lead', l.model)}: планирует, раздаёт задачи и принимает работу. Нажми, чтобы сменить модель`
+  patch($('leadBtn'), noLead ? `${ico('users')}Без старосты<svg class="ico"><use href="#i-down"/></svg>` : `<span class="mark ${lh} sm lead">${GL[lh]}</span>Староста: ${esc(mLabel('lead', l.model))}<svg class="ico"><use href="#i-down"/></svg>`)
+  $('leadBtn').title = noLead ? 'Без старосты: каждый — свой агент, они договариваются между собой прямо в чате. Нажми, чтобы вернуть старосту' : `Староста на ${mLabel('lead', l.model)}: планирует, раздаёт задачи и принимает работу. Нажми, чтобы сменить модель`
   // кнопка «Настройки»: коротко — папка проекта, в подсказке — всё сразу
   $('setSum').textContent = S.cwd ? base(S.cwd) : 'Настройки'
-  $('setBtn').title = [S.cwd ? `Папка: ${base(S.cwd)}` : 'Папка не выбрана', `Староста: ${mLabel('lead', l.model)}`, $('watchName').textContent, $('modeName').textContent].join(' · ')
+  $('setBtn').title = [S.cwd ? `Папка: ${base(S.cwd)}` : 'Папка не выбрана', noLead ? 'Без старосты' : `Староста: ${mLabel('lead', l.model)}`, $('watchName').textContent, $('modeName').textContent].join(' · ')
   if (!homeSetInit) {
     homeSetInit = true
     ui.toggleSet(!S.cwd || !!localStorage.getItem('artel.setOpen'))
@@ -537,7 +544,7 @@ function renderMsg(r: Room, m: Msg) {
       ? `<details class="inline-steps"><summary>${ico('activity')}<span>${dur ? `Работал ${dur}` : 'Выполнено'}${log.length ? ` · ${log.length} ${plural(log.length, 'шаг', 'шага', 'шагов')}` : ''}</span>${ico('down')}</summary>${log.length ? `<ul class="ist-list">${log.slice(0, 20).map((s) => `<li><span class="ist-k">${esc(TLV[s.k] || s.k)}</span><code>${esc(s.text)}</code></li>`).join('')}</ul>` : ''}<button class="st-open" data-click="ui.steps('${a.id}')">${ico('ext')}Открыть все шаги</button></details>`
       : `<button class="st-open" data-click="ui.steps('${a.id}')" title="Что агент делал: шаги, команды, снимки">${ico('activity')}Шаги</button>`
   const wrap = (x: string) => `<div class="msg ag-msg ${a.lead ? 'lead-msg' : ''}" style="--c:${agentColor(a)}">${head}${msgReplyHtml(m)}${msgImgsHtml(m)}${x}${m.t === 'm' || m.t === 'plan' || m.t === 'review' || m.t === 'final' ? steps : ''}</div></div>`
-  if (m.t === 'plan') return wrap(`<div class="txt">${rich(m.h)}</div><div class="card"><div class="card-h">${ico('flow')}План<span class="r">${r.plan.filter((p) => p.status === 'done').length} из ${r.plan.length} готово</span></div>${taskList(r)}<div class="card-f">${ico('bulb')}Каждый исполнитель меняет только свои файлы, поэтому все работают параллельно</div></div>`)
+  if (m.t === 'plan') return wrap(`<div class="txt">${rich(m.h)}</div><div class="card"><div class="card-h">${ico('flow')}План<span class="r">${planOf(r, m.tasks).filter((p) => p.status === 'done').length} из ${planOf(r, m.tasks).length} готово</span></div>${taskList(r, m.tasks)}<div class="card-f">${ico('bulb')}Каждый исполнитель меняет только свои файлы, поэтому все работают параллельно</div></div>`)
   if (m.t === 'review') {
     const t = r.plan.find((p) => p.id === m.task)
     const ok = m.verdict === 'ok'
@@ -555,7 +562,7 @@ function renderMsg(r: Room, m: Msg) {
     const tone = s >= 85 ? 'ok' : s >= 60 ? 'wait' : 'no'
     return wrap(`<div class="card audit"><div class="card-h">${ico('search')}SEO-аудит сайта<span class="r mono">${esc((m.url || '').replace(/^https?:\/\//, ''))}</span></div><div class="au-body"><div class="au-score ${tone}"><b>${s}</b><small>из 100</small></div><div class="au-cats">${(m.cats || []).map(([c, v]) => `<div class="au-cat"><span>${esc(AUDIT_CAT[c] || c)}</span><span class="bar"><i style="width:${v}%"></i></span><b>${v}</b></div>`).join('') || '<p>Все категории в порядке</p>'}</div></div>${m.h ? `<div class="au-note">${esc(m.h)}</div>` : ''}${m.issues?.length ? `<ul class="au-issues">${m.issues.map((i) => `<li class="${i.startsWith('●') ? 'f' : 'w'}">${esc(i.slice(2))}</li>`).join('')}</ul>` : ''}<div class="acts"><button class="btn pri" data-click="ui.fixAudit('${m.id}')">${ico('edit')}Исправить</button>${m.url ? `<button class="btn sec" data-click="ui.openUrl(${esc(JSON.stringify(m.url))})">${ico('globe')}Открыть сайт</button>` : ''}<small>seomator, 398 правил. HTTPS и заголовки сервера не в счёт</small></div></div>`)
   }
-  if (m.t === 'final') return wrap(`<div class="txt">${rich(m.h)}</div><div class="card final"><div class="card-h">${ico('checks')}Работа принята старостой<span class="r"><span class="tag ok">готово</span></span></div>${taskList(r)}<div class="stats">${(m.stats || []).map(([b, s]) => `<div><b>${esc(b)}</b><small>${esc(s)}</small></div>`).join('')}</div></div>`)
+  if (m.t === 'final') return wrap(`<div class="txt">${rich(m.h)}</div><div class="card final"><div class="card-h">${ico('checks')}Работа принята старостой<span class="r"><span class="tag ok">готово</span></span></div>${taskList(r, m.tasks)}<div class="stats">${(m.stats || []).map(([b, s]) => `<div><b>${esc(b)}</b><small>${esc(s)}</small></div>`).join('')}</div></div>`)
   return wrap(`<div class="txt">${rich(m.h)}</div>`)
 }
 /** Цепочка «потом»: шаги по очереди и их состояние */
@@ -569,9 +576,9 @@ function chainCard(r: Room, m: Msg) {
 /** Вопрос агента владельцу: в чате и в окне «Нужно от тебя» одна и та же карточка с вариантами и полем ответа */
 function askCard(roomId: string, m: Msg, compact: boolean) {
   const open = m.askState === 'open'
-  const head = compact ? '' : `<div class="card-h">${ico('ask')}Вопрос тебе<span class="r">${open ? '<span class="tag wait">ждёт ответа</span>' : '<span class="tag ok">отвечено</span>'}</span></div>`
+  const head = compact ? '' : `<div class="card-h">${ico('ask')}Вопрос тебе<span class="r">${open ? '<span class="tag wait">ждёт ответа</span>' : m.askState === 'skip' ? '<span class="tag">без ответа</span>' : '<span class="tag ok">отвечено</span>'}</span></div>`
   const q = `<div class="ask-q">${rich(m.h)}</div>`
-  if (!open) return `<div class="card ask">${head}${q}<div class="ask-a"><small>Твой ответ</small>${rich(m.answer || '')}</div></div>`
+  if (!open) return `<div class="card ask">${head}${q}${m.answer ? `<div class="ask-a"><small>Твой ответ</small>${rich(m.answer)}</div>` : ''}</div>`
   const opts = m.options?.length ? `<div class="ask-opts">${m.options.map((o) => `<button class="btn sec" data-click="ui.answer('${roomId}','${m.id}',${esc(JSON.stringify(o))})">${esc(o)}</button>`).join('')}</div>` : ''
   return `<div class="card ask open">${head}${q}${opts}<div class="ask-form"><textarea rows="1" data-draft="${m.id}" data-room="${roomId}" placeholder="${m.options?.length ? 'Или напиши свой ответ' : 'Твой ответ'}" aria-label="Ответ на вопрос"></textarea><button class="send" aria-label="Ответить" data-click="ui.answerTyped('${roomId}','${m.id}')">${ico('send')}</button></div></div>`
 }
@@ -631,7 +638,7 @@ function renderPlanbar(r: Room) {
     })
   patch(
     pb,
-    `<div class="planbar-h">${mark(r.agents.lead, 'sm', false, false)}<b class="stg">${esc(r.paused ? 'Пауза' : stage)}</b><span>${done} из ${r.plan.length} готово${work ? `, в работе ${work}` : ''}</span><span class="speed"><span title="Сколько команда уже работает над задачей">${ico('clock')}${elapsed(r)}</span></span><button class="icbtn sm" data-click="ui.togglePlan()" aria-label="Закрыть план">${ico('x')}</button></div><div class="planbar-b">${stageBar(r)}${now.length ? `<div class="now-h">Сейчас</div><ul class="now">${now.join('')}</ul>` : ''}<div class="now-h">Задачи</div>${taskList(r)}</div>`
+    `<div class="planbar-h">${r.agents.lead ? mark(r.agents.lead, 'sm', false, false) : ''}<b class="stg">${esc(r.paused ? 'Пауза' : stage)}</b><span>${done} из ${r.plan.length} готово${work ? `, в работе ${work}` : ''}</span><span class="speed"><span title="Сколько команда уже работает над задачей">${ico('clock')}${elapsed(r)}</span></span><button class="icbtn sm" data-click="ui.togglePlan()" aria-label="Закрыть план">${ico('x')}</button></div><div class="planbar-b">${stageBar(r)}${now.length ? `<div class="now-h">Сейчас</div><ul class="now">${now.join('')}</ul>` : ''}<div class="now-h">Задачи</div>${taskList(r)}</div>`
   )
 }
 /** Сообщения обновляются по одному: новые добавляются, изменённые заменяются, остальные не трогаются */
@@ -681,7 +688,7 @@ function renderChat() {
     const proj = r.cwd ? `<span class="crumb-p">${esc(base(r.cwd))}</span><span class="crumb-s">/</span>` : ''
     patch($('cTitle'), `${proj}<span>${esc(r.title)}</span>`)
     const sh = r.shared
-    const teamNote = !workersN ? 'только староста' : `${r.members.length} ${plural(r.members.length, 'агент', 'агента', 'агентов')}`
+    const teamNote = r.noLead ? `без старосты, ${r.members.length} ${plural(r.members.length, 'агент', 'агента', 'агентов')}` : !workersN ? 'только староста' : `${r.members.length} ${plural(r.members.length, 'агент', 'агента', 'агентов')}`
     wrap.title = [r.cwd, r.title, sh ? `общий чат (${sh.code})` : '', teamNote, totalTok(r) ? `${totalTok(r)} тыс. токенов` : ''].filter(Boolean).join(' · ')
   }
   $('headActs').classList.toggle('hidden', !!r.dm)
@@ -1302,12 +1309,16 @@ function renderToHint() {
     return patch(h, `<span class="to-line">Лично для <b style="color:var(--friend)">${fMentions.map((n) => '@' + esc(n)).join(', ')}</b> — ИИ-агенты не вызываются</span>`)
   }
   if (cur.quiet || S.deliver === 'chat') {
-    return patch(h, `<span class="to-line">Режим <b style="color:var(--friend)">Без агентов</b>: никто из ИИ не отвечает. Позови <b>@староста</b> или <b>@имя</b>, если нужен агент</span>`)
+    return patch(h, `<span class="to-line">Режим <b style="color:var(--friend)">Без агентов</b>: никто из ИИ не отвечает. Позови ${cur.noLead ? '' : '<b>@староста</b> или '}<b>@имя</b>, если нужен агент</span>`)
   }
   const hasWorkers = Object.values(cur.agents).some((a) => !a.lead && !a.watch)
   patch(
     h,
-    hasWorkers
+    cur.noLead
+      ? hasWorkers
+        ? 'Без @ — ответят все агенты по очереди и договорятся сами. @claude — одному агенту, @ник — только другу'
+        : 'Без старосты нужен агент: добавь своего через панель чата справа, друг — своего'
+      : hasWorkers
       ? 'Получит староста. @codex или @ds — конкретному агенту, @ник — только другу, «@claude …, потом @codex …» — цепочка'
       : 'В чате пока только староста — ответит он. Добавить исполнителей можно через панель чата справа'
   )
@@ -1841,7 +1852,7 @@ const ui: Record<string, any> = {
     if (env?.codexModel) NOTE[env.codexModel] = 'Модель из твоих настроек Codex'
     popOpen(
       b,
-      `<div class="lbl">${esc(name)}: модель</div>${optRow(!own.model, 'По режиму расхода', `Сейчас это ${mLabel(id, d.model) || 'модель по умолчанию'}`, `ui.setModel('${id}','model','')`)}${MODEL_LIST(id).map((m) => optRow(own.model === m, mLabel(id, m), NOTE[m] || '', `ui.setModel('${id}','model',${esc(JSON.stringify(m))})`)).join('')}${hOf(id) === 'ag' ? '<hr><div class="lbl">У Gemini усилие задано в названии модели: High или Medium</div>' : `<hr><div class="lbl">Усилие: насколько долго думать</div><div class="seg pop-seg">${EFF.map(([k, l]) => `<button class="${c.effort === k ? 'on' : ''}" data-click="ui.setModel('${id}','effort','${k}')">${l}</button>`).join('')}</div>`}`,
+      `${id === 'lead' ? `<div class="lbl">Кто ведёт работу</div>${optRow(own.model === 'none', 'Без старосты', 'Каждый добавляет своего агента (ты и друг), агенты сами договариваются в чате', `ui.setModel('lead','model','none')`)}<hr>` : ''}<div class="lbl">${esc(name)}: модель</div>${optRow(!own.model, 'По режиму расхода', `Сейчас это ${mLabel(id, d.model) || 'модель по умолчанию'}`, `ui.setModel('${id}','model','')`)}${MODEL_LIST(id).map((m) => optRow(own.model === m, mLabel(id, m), NOTE[m] || '', `ui.setModel('${id}','model',${esc(JSON.stringify(m))})`)).join('')}${hOf(id) === 'ag' ? '<hr><div class="lbl">У Gemini усилие задано в названии модели: High или Medium</div>' : `<hr><div class="lbl">Усилие: насколько долго думать</div><div class="seg pop-seg">${EFF.map(([k, l]) => `<button class="${c.effort === k ? 'on' : ''}" data-click="ui.setModel('${id}','effort','${k}')">${l}</button>`).join('')}</div>`}`,
       340
     )
   },
@@ -2012,7 +2023,8 @@ const ui: Record<string, any> = {
     const workers = [...S.workers].filter((w) => (hOf(w) === 'claude' && env.claude) || (hOf(w) === 'codex' && env.codex) || (hOf(w) === 'ag' && env.agy) || (hOf(w) === 'ds' && env.ds))
     const l = chosen('lead')
     const leadOk = /^gemini/.test(l.model) ? !!env.agy || !!env.claude : /^deepseek/.test(l.model) ? !!env.ds || !!env.claude : !!env.claude
-    if (!leadOk && !workers.length) return toast('Для старосты нужен установленный Claude Code, Antigravity или DeepSeek')
+    if (l.model === 'none' && !workers.length) return toast('Без старосты нужен хотя бы один агент: добавь его кнопкой «+»')
+    if (l.model !== 'none' && !leadOk && !workers.length) return toast('Для старосты нужен установленный Claude Code, Antigravity или DeepSeek')
     try {
       const models = Object.fromEntries(Object.entries(S.models).filter(([k]) => k === 'lead' || workers.includes(k)))
       const id = await api.start({ text, cwd: S.cwd, mode: S.mode, workers, watch: S.watch, budget: S.budget, access: S.access, models, talk: S.talk, images: images.length ? images : undefined })

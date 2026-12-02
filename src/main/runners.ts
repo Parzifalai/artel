@@ -6,7 +6,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
-import type { Bin } from './bin'
+import { codexSpent, type Bin } from './bin'
 
 export type AgentEvent =
   | { k: 'session'; id: string }
@@ -279,6 +279,9 @@ export function runAgy(bin: Bin, o: RunOpts, on: (e: AgentEvent) => void): Run {
   const failed = new Set<number>()
   let lastText = ''
   let lastCtx = 0
+  // реальный расход считаем по шагам этого запуска: итог в result у agy накопительный за весь разговор
+  // (при --conversation он включает все прошлые запуски), а input_tokens шага — уже без чтений из кэша
+  let runTok = 0
   const live = partialGate(on)
   const done = new Promise<RunResult>((resolve) => {
     let result: RunResult | null = null
@@ -300,7 +303,10 @@ export function runAgy(bin: Bin, o: RunOpts, on: (e: AgentEvent) => void): Run {
             if (s.state === 'ERROR') failed.add(s.step_index)
             if (s.state === 'DONE' || s.state === 'ERROR') on({ k: 'tool_result', id: String(s.step_index), output: String(s.tool_info?.result || s.error || ''), isError: s.state === 'ERROR' })
           } else if (s.step_type === 'agent_response') {
-            if (s.usage) lastCtx = (s.usage.input_tokens || 0) + (s.usage.cache_read_tokens || 0) + (s.usage.output_tokens || 0)
+            if (s.usage && s.state === 'DONE') {
+              lastCtx = (s.usage.input_tokens || 0) + (s.usage.cache_read_tokens || 0) + (s.usage.output_tokens || 0)
+              runTok += (s.usage.input_tokens || 0) + (s.usage.output_tokens || 0)
+            }
             if (s.text_delta) {
               const cur = (textBuf.get(s.step_index) || '') + s.text_delta
               textBuf.set(s.step_index, cur)
@@ -316,7 +322,9 @@ export function runAgy(bin: Bin, o: RunOpts, on: (e: AgentEvent) => void): Run {
         } else if (m.event === 'result') {
           const r = m.result || {}
           const u = r.usage || {}
-          result = { ok: r.status === 'SUCCESS', text: (r.response || lastText || '').trim(), sessionId, tokens: (u.input_tokens || 0) + (u.output_tokens || 0), ctx: lastCtx, denials: [], error: r.status === 'SUCCESS' ? undefined : r.error || r.status }
+          // запасной путь, если шаги пришли без usage: в новом разговоре итог result не накопительный
+          const tokens = runTok || (o.resume ? 0 : (u.input_tokens || 0) + (u.output_tokens || 0))
+          result = { ok: r.status === 'SUCCESS', text: (r.response || lastText || '').trim(), sessionId, tokens, ctx: lastCtx, denials: [], error: r.status === 'SUCCESS' ? undefined : r.error || r.status }
         }
       },
       (raw) => on({ k: 'stderr', text: raw })
@@ -377,7 +385,8 @@ export function runCodex(bin: Bin, o: RunOpts, on: (e: AgentEvent) => void): Run
   let lastText = ''
   let deltaBuf = ''
   let tokens = 0
-  let ctx = 0
+  const ctx = 0 // размер контекста Codex room.ts берёт из файла сессии (codexContext)
+  const spentBefore = o.resume ? codexSpent(o.resume) : 0
   let failed = ''
   const live = partialGate(on)
   const done = new Promise<RunResult>((resolve) => {
@@ -410,9 +419,10 @@ export function runCodex(bin: Bin, o: RunOpts, on: (e: AgentEvent) => void): Run
           deltaBuf += m.delta
           live.push(deltaBuf)
         } else if (m.type === 'turn.completed') {
+          // usage здесь накопительный за весь разговор: вычитаем то, что было потрачено до этого запуска
           const u = m.usage || {}
-          tokens += Math.max(0, (u.input_tokens || 0) - (u.cached_input_tokens || 0)) + (u.output_tokens || 0)
-          ctx = (u.input_tokens || 0) + (u.output_tokens || 0)
+          const cum = Math.max(0, (u.input_tokens || 0) - (u.cached_input_tokens || 0)) + (u.output_tokens || 0)
+          tokens = Math.max(0, cum - spentBefore)
         } else if (m.type === 'turn.failed' || m.type === 'error') {
           failed = m.error?.message || m.message || 'ошибка Codex'
         }

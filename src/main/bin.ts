@@ -132,6 +132,25 @@ export function codexContext(threadId: string): { used: number; max: number } | 
   return null
 }
 
+/** Сколько «настоящих» токенов (новые входные + ответ, без чтений из кэша) сессия Codex уже потратила всего.
+ *  Codex в turn.completed отдаёт сумму за весь разговор, поэтому расход шага = итог после − итог до */
+export function codexSpent(threadId: string): number {
+  try {
+    let n = 0
+    for (const f of codexSessions()) {
+      if (++n > 400) break
+      if (!f.includes(threadId)) continue
+      const txt = tail(f)
+      const i = txt.lastIndexOf('"total_token_usage":')
+      if (i < 0) return 0
+      const s = txt.slice(i, i + 400)
+      const num = (k: string) => Number(new RegExp(`"${k}":(\\d+)`).exec(s)?.[1] || 0)
+      return Math.max(0, num('input_tokens') - num('cached_input_tokens')) + num('output_tokens')
+    }
+  } catch {}
+  return 0
+}
+
 /** Версия без заморозки окна */
 export function versionAsync(b: Bin | null): Promise<string> {
   if (!b) return Promise.resolve('')
