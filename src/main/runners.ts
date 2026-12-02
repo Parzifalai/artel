@@ -249,16 +249,17 @@ function agyTool(name: string, p: any): { name: string; input: any } {
 }
 
 export function runAgy(bin: Bin, o: RunOpts, on: (e: AgentEvent) => void): Run {
-  const args = [...bin.pre, '--output-format', 'stream-json', '--mode', o.readOnly ? 'plan' : 'accept-edits', '--print-timeout', '25m']
+  const args = [...bin.pre, '--output-format', 'stream-json', '--mode', o.readOnly ? 'plan' : o.full ? 'auto' : 'accept-edits', '--print-timeout', '25m']
+  if (o.full && !o.readOnly) args.push('--dangerously-skip-permissions')
   if (o.model) args.push('--model', o.model)
   if (o.resume) args.push('--conversation', o.resume)
   for (const d of o.dirs || []) args.push('--add-dir', d)
   // в фоне Antigravity не может спросить разрешение на команду и молча отказывает — разрешаем безопасные заранее.
   // Правила передаём файлом: JSON в командной строке Windows теряет кавычки, и agy его не принимал
   let settingsFile = ''
-  if (o.allowed?.length) {
+  if (!o.full && o.allowed?.length) {
     settingsFile = path.join(os.tmpdir(), `artel-agy-${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`)
-    writeFileSync(settingsFile, JSON.stringify({ permissions: { allow: o.full ? ['command(*)', ...o.allowed] : o.allowed, ask: o.askRules || [] } }))
+    writeFileSync(settingsFile, JSON.stringify({ permissions: { allow: o.allowed, ask: o.askRules || [] } }))
     args.push('--settings', settingsFile)
   }
   let prompt = o.system && !o.resume ? `${o.system}\n\n---\n\n${o.prompt}` : o.prompt
