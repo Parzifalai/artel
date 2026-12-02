@@ -1143,7 +1143,10 @@ ${roster}${planHint ? `\n${planHint}` : ''}
     const added = this.room.plan.length - beforePlan
     const showPlanCard = (kind === 'plan' && this.room.plan.length > 0) || (kind === 'follow' && beforePlan === 0 && added > 0)
     if (j.say) this.msg({ t: showPlanCard ? 'plan' : 'm', a: 'lead', h: String(j.say) })
-    if (j.ask) this.ask('lead', String(typeof j.ask === 'string' ? j.ask : j.ask.text || ''), Array.isArray(j.ask?.options) ? j.ask.options : undefined)
+    if (j.ask) {
+      this.ask('lead', String(typeof j.ask === 'string' ? j.ask : j.ask.text || ''), Array.isArray(j.ask?.options) ? j.ask.options : undefined)
+      return this.changed()
+    }
     for (const x of Array.isArray(j.to) ? j.to : []) if (x?.agent && x?.text && this.agent(x.agent)) this.deliver(x.agent, 'lead', String(x.text), depth + 1)
     if (kind === 'plan') {
       if (!this.room.plan.length) {
@@ -1180,7 +1183,7 @@ ${roster}${planHint ? `\n${planHint}` : ''}
 
   /** Запустить всё, что можно делать прямо сейчас (параллельно, с одним общим снимком на волну) */
   private dispatch() {
-    if (this.room.paused) return
+    if (this.room.paused || this.openAsk('lead')) return
     const plan = this.room.plan
     const starting: Task[] = []
     const taken = new Set<string>()
