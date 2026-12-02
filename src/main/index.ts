@@ -1335,7 +1335,7 @@ function wireCore() {
 }
 
 function startMenuShortcut() {
-  if (process.platform !== 'win32' || process.env.ARTEL_DATA) return
+  if (process.platform !== 'win32' || !app.isPackaged || process.env.ARTEL_DATA) return
   try {
     const lnk = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Artel.lnk')
     const icon = appIconPath()
