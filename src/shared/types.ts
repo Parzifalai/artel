@@ -156,6 +156,7 @@ export interface Room {
   quiet?: boolean // переписка без агентов: агенты молчат, пока не позовёшь через @
   worktrees?: boolean // изоляция исполнителей через git worktree
   graphStatus?: 'idle' | 'building' | 'ready' | 'error' // статус автосборки Graphify
+  limSpent?: Record<string, number> // сколько % лимита подписки каждого провайдера ушло на этот чат
   group?: string // папка в боковом меню
   archived?: boolean // убран в архив
   renamed?: boolean // название задал владелец (у гостя хозяин его не перезапишет)

@@ -576,6 +576,7 @@ export class RoomEngine {
     this.room.turn++
     this.raw(a.id, 'me', short(prompt, 1500))
     this.changed()
+    const limBefore = (this.ctx.limits?.()?.[a.h]?.windows || []).reduce((m, w) => Math.max(m, w.used), -1)
     const runner = a.h === 'codex' ? runCodex : a.h === 'ag' ? runAgy : a.h === 'ds' ? runDeepSeek : runClaude
     const run = remote ? this.ctx.remote!(this.room, a, opts, (e) => this.onEvent(a, e)) : runner(bin!, opts, (e) => this.onEvent(a, e))
     this.runs.set(a.id, run)
@@ -596,6 +597,11 @@ export class RoomEngine {
       a.status = r.killed ? 'stopped' : r.ok ? 'idle' : 'error'
       a.doing = r.killed ? 'остановлен' : r.ok ? 'свободен' : 'ошибка: ' + short(r.error || '', 60)
       if (a.h === 'codex') this.ctx.refreshCodexLimits()
+      const limAfter = (this.ctx.limits?.()?.[a.h]?.windows || []).reduce((m, w) => Math.max(m, w.used), -1)
+      if (limBefore >= 0 && limAfter > limBefore) {
+        const spent = (this.room.limSpent ||= {})
+        spent[a.h] = Math.round(((spent[a.h] || 0) + (limAfter - limBefore)) * 10) / 10
+      }
       if (!r.ok && !r.killed) this.msg({ t: 'error', a: a.id, h: `${agentName(a)} не смог выполнить шаг: ${short(r.error || 'неизвестная ошибка', 300)}` })
       for (const d of r.denials) this.askPermission(a, d)
       if (this.room.turn >= this.room.max && !this.room.paused) {

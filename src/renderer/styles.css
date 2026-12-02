@@ -1581,3 +1581,21 @@ body.side-off .town-side-btn{display:inline-flex}
 .town-fn-lb{position:fixed;inset:0;z-index:20;background:rgba(5,6,9,.88);display:flex;align-items:center;justify-content:center;padding:24px;cursor:zoom-out}
 .town-fn-lb img{max-width:92vw;max-height:90vh;border-radius:10px;border:1px solid var(--hair)}
 @media (max-width:900px){.town-hq-cols{grid-template-columns:repeat(2,minmax(0,1fr));overflow:auto}}
+/* индикатор контекста и расхода лимитов в шапке чата */
+.usg-dot{width:6px;height:6px;border-radius:50%;display:inline-block;flex:none;background:var(--ok)}
+.usg-dot.warn{background:var(--wait)}
+.usg-dot.err{background:var(--neg)}
+.usg-pop{display:flex;flex-direction:column;gap:8px;padding:4px 2px}
+.usg-row,.usg-lim{display:flex;flex-direction:column;gap:4px;padding:4px 6px;border-radius:8px;background:rgba(255,255,255,.02)}
+.usg-rh{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px}
+.usg-rh>span:first-child{display:inline-flex;align-items:center;gap:6px;min-width:0}
+.usg-rh b{font-weight:500;color:var(--t1)}
+.usg-rh small{color:var(--t3);font-size:11.5px}
+.usg-tok{font-size:11.5px;color:var(--t3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.usg-clr{font-size:11px;color:var(--t3);padding:1px 6px;border-radius:5px;border:1px solid var(--hair);cursor:pointer}
+.usg-clr:hover{color:var(--t1);border-color:var(--hair2)}
+.usg-sp{font-size:12px;color:var(--t2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.usg-sp.hot{color:var(--wait)}
+.usg-sub{font-size:11.5px;color:var(--t3)}
+.usg-foot{font-size:12px;color:var(--t3);padding:4px 6px 0;border-top:1px solid var(--hair);font-variant-numeric:tabular-nums}
+.usg-foot b{color:var(--t1);font-weight:500}

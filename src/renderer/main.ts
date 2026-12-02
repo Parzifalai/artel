@@ -582,7 +582,24 @@ function fillDrafts(root: ParentNode) {
     if (t.value !== v && document.activeElement !== t) t.value = v
   }
 }
+function renderUsagePill(r: Room) {
+  const pill = document.getElementById('usagePill')
+  if (!pill) return
+  const ags = r.members.map((id) => r.agents[id]).filter(Boolean)
+  if (!ags.length) return pill.classList.add('hidden')
+  const maxPct = ags.reduce((m, a) => {
+    const pct = Math.min(100, Math.round(((a.ctx || 0) / (a.ctxMax || 200)) * 100))
+    return Math.max(m, pct)
+  }, 0)
+  const totalTok = Math.round(ags.reduce((s, a) => s + (a.tok || 0), 0))
+  const limTotal = Math.round(Object.values(r.limSpent || {}).reduce((s, v) => s + v, 0) * 10) / 10
+  const cls = maxPct >= 80 ? 'err' : maxPct >= 55 ? 'warn' : 'ok'
+  pill.classList.remove('hidden')
+  const limPart = limTotal > 0 ? ` · +${limTotal}% лим.` : totalTok > 0 ? ` · ${totalTok}k` : ''
+  patch(pill, `<span class="usg-dot ${cls}"></span><span>Контекст ${maxPct}%${limPart}</span>`)
+}
 function renderPlanbar(r: Room) {
+  renderUsagePill(r)
   const pb = $('planbar')
   const pill = $('planPill')
   if (r.dm || !r.plan.length) {
@@ -2207,6 +2224,50 @@ const ui: Record<string, any> = {
     S.planOpen = !S.planOpen
     cur && renderPlanbar(cur)
   },
+  popUsage(b: HTMLElement) {
+    if (!cur) return
+    const ags = cur.members.map((id) => cur!.agents[id]).filter(Boolean)
+    const totalTok = Math.round(ags.reduce((s, a) => s + (a.tok || 0), 0) * 10) / 10
+    const agRows = ags
+      .map((a) => {
+        const max = a.ctxMax || 200
+        const used = a.ctx || 0
+        const pct = Math.min(100, Math.round((used / max) * 100))
+        const barCol = pct >= 80 ? 'background:var(--neg)' : pct >= 55 ? 'background:var(--wait)' : ''
+        return `<div class="usg-row">
+          <div class="usg-rh"><span>${mark(a, 'xs', false, false)}<b>${esc(agentName(a))}</b> <small>${esc(modelLabel(a))}</small></span><span class="usg-tok">${a.tok || 0}k за чат</span></div>
+          <div class="lim"><span>контекст</span><span class="bar"><i style="width:${pct}%;${barCol}"></i></span><b>${pct}%</b><small>${used}/${max}k</small>${used > 0 ? `<button class="usg-clr" data-click="ui.fresh('${a.id}')" title="Начать чистую сессию">сброс</button>` : ''}</div>
+        </div>`
+      })
+      .join('')
+    const providers = [...new Set(ags.map((a) => a.h))]
+    const limRows = providers
+      .map((h) => {
+        const spent = cur!.limSpent?.[h] || 0
+        const pTok = Math.round(ags.filter((a) => a.h === h).reduce((s, a) => s + (a.tok || 0), 0) * 10) / 10
+        const l = limits[h]
+        const w = l?.windows?.[0]
+        const curStr = w ? `сейчас ${w.used}%${w.resetsAt ? ` · ${untilText(w.resetsAt)}` : ''}` : l?.note || 'нет данных'
+        const spentStr = spent > 0 ? `+${spent}% на чат` : w ? '0% на чат' : 'лимит не сообщается'
+        return `<div class="usg-lim">
+          <div class="usg-rh"><span><span class="mark ${h} xs">${GL[h]}</span><b>${HN[h]}</b></span><span class="usg-sp ${spent > 0 ? 'hot' : ''}">${spentStr}${pTok > 0 ? ` · ${pTok}k` : ''}</span></div>
+          <div class="usg-sub">${esc(curStr)}</div>
+        </div>`
+      })
+      .join('')
+    popOpen(
+      b,
+      `<div class="usg-pop">
+        <div class="lbl">Контекст по агентам</div>
+        ${agRows}
+        <hr>
+        <div class="lbl">Лимиты подписок на этот чат</div>
+        ${limRows}
+        <div class="usg-foot">Всего за чат: <b>${totalTok} тыс.</b> токенов · ${cur.turn} ${plural(cur.turn, 'ход', 'хода', 'ходов')}</div>
+      </div>`,
+      360
+    )
+  },
   toggleTL,
   tlTab(t: string) {
     S.tlTab = t
@@ -2716,6 +2777,7 @@ async function boot() {
   api.onLimits((l: Record<string, Limits>) => {
     limits = l
     renderSide()
+    if (S.view === 'chat' && cur) renderUsagePill(cur)
     if (S.drawer && S.tab === 'model') renderDrawer(false)
   })
   api.onMobile?.((m: MobileStatus) => {
